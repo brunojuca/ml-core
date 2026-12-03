@@ -101,8 +101,14 @@ class SplitDataModule(L.LightningDataModule):
 
     def _check_no_leakage(self) -> None:
         group_col = self.data_cfg.get("group_col")
-        if not group_col or group_col not in self.train_df.columns:
+        if not group_col:
             return
+        if group_col not in self.train_df.columns:
+            # A typo here used to disable the check silently.
+            raise ValueError(
+                f"data.group_col='{group_col}' is not a column of the manifest "
+                f"(columns: {list(self.train_df.columns)})."
+            )
         train_g = set(self.train_df[group_col])
         val_g = set(self.val_df[group_col])
         test_g = set(self.test_df[group_col])

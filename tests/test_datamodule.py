@@ -101,3 +101,21 @@ def test_missing_manifest_csv_raises_friendly_error(tmp_path):
                 "dataset": {"_target_": "tests.test_datamodule.DummyDataset"},
             }
         )
+
+
+def test_misspelled_group_col_raises(tmp_path):
+    csv_ok = tmp_path / "ok.csv"
+    pd.DataFrame(
+        {"val": [0, 1, 2], "group": ["a", "b", "c"], "split": ["train", "val", "test"]}
+    ).to_csv(csv_ok, index=False)
+    with pytest.raises(ValueError, match="not a column of the manifest"):
+        SplitDataModule(
+            {
+                "csv": str(csv_ok),
+                "split_col": "split",
+                "group_col": "gruop",
+                "k_folds": None,
+                "dataset": {"_target_": "tests.test_datamodule.DummyDataset"},
+                "loader": {"batch_size": 1, "num_workers": 0},
+            }
+        )

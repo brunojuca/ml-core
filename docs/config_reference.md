@@ -51,7 +51,7 @@
 | `data.k_folds` | `null` | `null` = standard split mode using `data.split_col`; integer `K` = K-fold CV using `data.fold_col`. |
 | `data.split_col` | `"split"` | CSV column containing `"train"`, `"val"`/`"validation"`, `"test"` (standard mode). |
 | `data.fold_col` | `"fold"` | CSV column containing fold index `0..K-1` (K-fold mode). |
-| `data.group_col` | `null` | Optional group ID column; raises `ValueError` if any group leaks across splits. |
+| `data.group_col` | `null` | Optional group ID column; raises `ValueError` if any group leaks across splits, or if the column is not in the manifest (a typo no longer disables the check). |
 | `data.sampler` | `null` | Optional custom sampler `{_target_: ...}`; falls back to `DistributedSampler` in DDP. |
 | `folds` | `null` | Subset of folds to train in K-fold mode (e.g., `[0]` or `[0, 1]`). `null` trains all `K` folds. |
 | `use_slurm_array_as_fold` | `false` | If `true`, maps `$SLURM_ARRAY_TASK_ID` directly to the fold index. |
@@ -67,7 +67,8 @@
 | `trainer.strategy` | `"auto"` | `"auto"`, `"ddp"`, `"ddp_find_unused_parameters_true"`, etc. |
 | `trainer.save_last` | `true` | Saves `last.ckpt` alongside `best.ckpt` for fault tolerance. |
 | `trainer.auto_resume` | `true` | Automatically resumes from `last.ckpt` (without refitting normalizers) and preserves prior `metrics.csv` history. |
-| `trainer.deterministic` | `false` | Passed to `L.Trainer(deterministic=...)`. |
+| `trainer.deterministic` | `false` | `true`, `false` or `"warn"`, passed to `L.Trainer(deterministic=...)`. `"warn"` uses deterministic algorithms where they exist and warns otherwise. |
+| `provenance_packages` | `[]` | Importable packages (e.g. editable installs of sibling repos) whose version, install path and git commit/branch/dirty state go to `run_metadata.json`; dirty ones also get `git_diff_<pkg>.patch`. |
 | `trainer.fast_dev_run` | `false` | Set `true` or an integer `N` for quick sanity checks. |
 | `trainer.gradient_clip_val` | `null` | Optional gradient clipping norm. |
 | `trainer.log_every_n_steps` | `1` | Step logging frequency. |

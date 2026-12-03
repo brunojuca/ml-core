@@ -23,6 +23,8 @@ normalization:
 
 metrics: {}
 callbacks: {}
+# Packages to record (version, path, git commit/dirty) in run_metadata.json.
+provenance_packages: []
 
 trainer:
   max_epochs: ???
@@ -33,7 +35,7 @@ trainer:
   devices: 1
   num_nodes: 1
   strategy: auto
-  deterministic: false
+  deterministic: false  # true | false | warn
   fast_dev_run: false
   gradient_clip_val: null
   log_every_n_steps: 1

@@ -21,8 +21,10 @@ Single-split run (`data.k_folds: null`):
 ```text
 <ML_RUNS_DIR>/<experiment>/<run_id>/
 ├── config.yaml              # Resolved Hydra config (saved atomically by rank 0)
-├── run_metadata.json        # Git SHA/branch/dirty, dataset SHA-256, hardware, model size, best_epoch, fit time
+├── run_metadata.json        # Git SHA/branch/dirty, packages, dataset SHA-256, hardware, model size, best_epoch, fit time
 ├── git_diff.patch           # Uncommitted diff if repo was dirty at launch
+├── git_diff_<pkg>.patch     # Same, for each dirty package in provenance_packages
+├── environment.txt          # name==version of every installed distribution
 ├── best.ckpt, last.ckpt     # Checkpoints (include encapsulated normalizer buffers)
 ├── metrics.csv              # Lightning CSVLogger output (preserved across auto-resumes)
 ├── system_metrics.csv       # Rank-0 GPU/VRAM/CPU/RAM samples
