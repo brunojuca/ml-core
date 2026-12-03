@@ -1,4 +1,7 @@
+import math
+
 import pandas as pd
+import pytest
 import torch
 
 from ml_core.metrics import PooledR2Score, RelativeL2Error, SampleSSIM
@@ -25,6 +28,28 @@ def test_relative_l2_and_gradient_relative_l2():
     m_grad.update(x, y)
     assert abs(float(m_val.compute()) - 0.5) < 1e-6
     assert abs(float(m_grad.compute()) - 0.5) < 1e-6
+
+
+def test_relative_l2_sample_vs_global_reduction():
+    # Two samples with different target norms and different relative errors:
+    # sample 0: target = [1, 0], pred = [0, 0] -> err_norm=1, ref_norm=1 -> rel=1.0
+    # sample 1: target = [2, 0], pred = [2, 0] -> err_norm=0, ref_norm=2 -> rel=0.0
+    # sample mean = (1.0 + 0.0) / 2 = 0.5
+    # global pooled = sqrt(1^2 + 0^2) / sqrt(1^2 + 2^2) = 1 / sqrt(5)
+    target = torch.tensor([[[1.0, 0.0]], [[2.0, 0.0]]])
+    preds = torch.tensor([[[0.0, 0.0]], [[2.0, 0.0]]])
+
+    m_sample = RelativeL2Error(reduction="sample")
+    m_global = RelativeL2Error(reduction="global")
+    for i in range(2):
+        m_sample.update(preds[i : i + 1], target[i : i + 1])
+        m_global.update(preds[i : i + 1], target[i : i + 1])
+
+    assert abs(float(m_sample.compute()) - 0.5) < 1e-6
+    assert abs(float(m_global.compute()) - 1.0 / math.sqrt(5.0)) < 1e-6
+
+    with pytest.raises(ValueError, match="reduction"):
+        RelativeL2Error(reduction="invalid")  # type: ignore[arg-type]
 
 
 def test_sample_ssim_float32_and_bfloat16():

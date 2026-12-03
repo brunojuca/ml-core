@@ -13,10 +13,32 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig
 
 from ml_core.paths import RunPaths
 from ml_core.utils import write_json
+
+
+def _collect_hydra_choices(cfg: DictConfig) -> dict[str, str]:
+    """Extract clean Hydra config-group choices (e.g. model, case, data, experiment)."""
+    hydra_node = cfg.get("hydra") if "hydra" in cfg else None
+    if hydra_node is None and HydraConfig.initialized():
+        hydra_node = HydraConfig.get()
+    if hydra_node is None:
+        return {}
+    try:
+        raw_choices = hydra_node.runtime.choices or {}
+    except Exception:
+        return {}
+    skip = {"paths", "cluster", "metrics"}
+    out: dict[str, str] = {}
+    for k, v in raw_choices.items():
+        ks = str(k)
+        if ks.startswith("hydra") or ks in skip or v is None:
+            continue
+        out[ks] = str(v)
+    return out
 
 
 def _git_cmd(args: list[str], cwd: Path | None = None) -> str | None:
@@ -74,6 +96,7 @@ def collect_run_metadata(cfg: DictConfig) -> tuple[dict[str, Any], str | None]:
         "run_id": str(cfg.get("run_id", cfg.get("run", "unnamed"))),
         "cluster": cluster_name,
         "hostname": socket.gethostname(),
+        "choices": _collect_hydra_choices(cfg),
         "git": {
             "commit": git_sha,
             "branch": git_branch,

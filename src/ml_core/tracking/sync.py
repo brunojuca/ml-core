@@ -15,6 +15,7 @@ import json
 import math
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -71,6 +72,71 @@ def _artifact_root(tracking_uri: str) -> Path:
     return (resolve_hub_dir() / "mlartifacts").resolve()
 
 
+SKIP_PARAM_PREFIXES = ("hydra.", "paths.", "cluster.", "metrics.")
+SKIP_PARAM_KEYS = {
+    "run_dir",
+    "run_id",
+    "base_model",
+    "folds",
+    "use_slurm_array_as_fold",
+    "callbacks",
+    "project",
+    "data.csv",
+    "data.dataset.data_dir",
+    "trainer.enable_progress_bar",
+    "trainer.log_every_n_steps",
+    "trainer.save_last",
+    "trainer.auto_resume",
+    "trainer.system_metrics_every_n_epochs",
+    "trainer.fast_dev_run",
+}
+
+
+def _parse_iso_ms(ts_str: str | None) -> int | None:
+    if not ts_str:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+        return int(dt.timestamp() * 1000)
+    except Exception:
+        return None
+
+
+def _format_curve_metric(key: str, prefix: str = "") -> str:
+    """Format metric keys with ``/`` sections so MLflow groups charts cleanly."""
+    if prefix:
+        return f"{prefix}{key}"
+    for phase in ("train", "val", "test"):
+        if key.startswith(f"{phase}_"):
+            return f"{phase}/{key.removeprefix(f'{phase}_')}"
+    return key
+
+
+def _choice_tags(cfg: dict[str, Any], meta: dict[str, Any]) -> dict[str, str]:
+    """Derive concise top-level tags (e.g. ``model``, ``case``) for MLflow Group-By & filtering."""
+    tags: dict[str, str] = {}
+    for k, v in (meta.get("choices") or {}).items():
+        if k not in ("project", "cluster", "run_dir", "experiment") and v is not None:
+            tags[str(k)] = str(v)
+
+    # Backwards-compatible fallback for runs recorded before choices were stored in metadata
+    if "case" not in tags:
+        case_cfg = cfg.get("case")
+        if isinstance(case_cfg, dict) and case_cfg.get("name"):
+            tags["case"] = str(case_cfg["name"])
+        elif isinstance(cfg.get("data"), dict) and cfg["data"].get("case"):
+            tags["case"] = str(cfg["data"]["case"])
+
+    if "model" not in tags:
+        run_base = str(cfg.get("run") or "")
+        case_name = tags.get("case", "")
+        if case_name and run_base.endswith(f"_{case_name}"):
+            tags["model"] = run_base.removesuffix(f"_{case_name}")
+        elif isinstance(cfg.get("model"), dict) and cfg["model"].get("_target_"):
+            tags["model"] = str(cfg["model"]["_target_"]).rsplit(".", 1)[-1]
+    return tags
+
+
 def _tags_from_metadata(meta: dict[str, Any]) -> dict[str, str]:
     tags: dict[str, str] = {}
     if meta.get("git", {}).get("commit"):
@@ -111,13 +177,17 @@ class Syncer:
         run_name: str,
         key_tags: dict[str, str],
         extra_tags: dict[str, str] | None = None,
+        start_time: int | None = None,
     ):
         flt = " and ".join(f"tags.`{k}` = '{v}'" for k, v in key_tags.items())
         runs = self.client.search_runs([experiment_id], filter_string=flt, max_results=1)
         if runs:
             return runs[0]
         return self.client.create_run(
-            experiment_id, run_name=run_name, tags={**key_tags, **(extra_tags or {})}
+            experiment_id,
+            start_time=start_time,
+            run_name=run_name,
+            tags={**key_tags, **(extra_tags or {})},
         )
 
     def _log_metrics(self, run_id: str, metrics: list[Metric]) -> None:
@@ -137,7 +207,11 @@ class Syncer:
     def _log_params_once(self, run, cfg: dict[str, Any], paths: RunPaths) -> None:
         if run.data.params:
             return
-        flat_cfg = {k: v for k, v in _flatten(cfg).items() if not k.startswith("hydra.")}
+        flat_cfg = {
+            k: v
+            for k, v in _flatten(cfg).items()
+            if not k.startswith(SKIP_PARAM_PREFIXES) and k not in SKIP_PARAM_KEYS
+        }
         params = [Param(k[:250], v[:5000]) for k, v in flat_cfg.items()]
         for chunk in _batched(params, 100):
             self.client.log_batch(run.info.run_id, params=chunk)
@@ -175,7 +249,9 @@ class Syncer:
                 if key in ("epoch", "step", "timestamp_ms") or pd.isna(value):
                     continue
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    metrics.append(Metric(f"{prefix}{key}", float(value), ts, x_step))
+                    metrics.append(
+                        Metric(_format_curve_metric(key, prefix), float(value), ts, x_step)
+                    )
 
         if metrics:
             self._log_metrics(run.info.run_id, metrics)
@@ -203,8 +279,11 @@ class Syncer:
         paths: RunPaths,
         fold: int | None,
         cfg: dict[str, Any] | None = None,
+        start_time: int | None = None,
     ):
-        run = self._get_or_create_run(experiment_id, run_name, key_tags, extra_tags)
+        run = self._get_or_create_run(
+            experiment_id, run_name, key_tags, extra_tags, start_time=start_time
+        )
         mlflow_id = run.info.run_id
 
         if cfg is not None:
@@ -214,13 +293,15 @@ class Syncer:
         if not self._sync_csv(run, paths.training_log(fold), TAG_SYNCED_ROWS):
             logger.warning(f"{run_name}: metrics.csv shrank; recreating run.")
             self.client.delete_run(mlflow_id)
-            run = self._get_or_create_run(experiment_id, run_name, key_tags, extra_tags)
+            run = self._get_or_create_run(
+                experiment_id, run_name, key_tags, extra_tags, start_time=start_time
+            )
             mlflow_id = run.info.run_id
             if cfg is not None:
                 self._log_params_once(run, cfg, paths)
             self._sync_csv(run, paths.training_log(fold), TAG_SYNCED_ROWS)
 
-        self._sync_csv(run, paths.system_metrics(fold), TAG_SYNCED_SYS_ROWS, prefix="system.")
+        self._sync_csv(run, paths.system_metrics(fold), TAG_SYNCED_SYS_ROWS, prefix="system/")
 
         meta_path = paths.metadata(fold)
         if self._changed(run, TAG_METADATA, meta_path):
@@ -228,15 +309,22 @@ class Syncer:
             for tk, tv in _tags_from_metadata(meta).items():
                 self.client.set_tag(mlflow_id, tk, tv)
             if model_stats := meta.get("model"):
-                self._log_values(mlflow_id, {f"model.{k}": v for k, v in model_stats.items()})
+                self._log_values(mlflow_id, {f"model/{k}": v for k, v in model_stats.items()})
             if training := meta.get("training"):
                 best = training.get("best_epoch_logged_metrics") or {}
-                self._log_values(mlflow_id, {f"best.{k}": v for k, v in best.items()})
-                self._log_values(mlflow_id, {f"training.{k}": v for k, v in training.items()})
+                self._log_values(mlflow_id, {f"best/{k}": v for k, v in best.items()})
+                self._log_values(mlflow_id, {f"training/{k}": v for k, v in training.items()})
                 if training.get("completed") and run.info.status != RunStatus.to_string(
                     RunStatus.FINISHED
                 ):
-                    self.client.set_terminated(mlflow_id, "FINISHED")
+                    run_start = _parse_iso_ms(meta.get("created_at")) or run.info.start_time
+                    fit_s = training.get("fit_time_s")
+                    end_ms = (
+                        run_start + int(round(float(fit_s) * 1000))
+                        if run_start is not None and isinstance(fit_s, (int, float))
+                        else None
+                    )
+                    self.client.set_terminated(mlflow_id, "FINISHED", end_time=end_ms)
             self._log_file(mlflow_id, meta_path)
             self._log_file(mlflow_id, paths.git_diff(fold))
             self._mark_synced(mlflow_id, TAG_METADATA, meta_path)
@@ -247,7 +335,7 @@ class Syncer:
             self._log_values(
                 mlflow_id,
                 {
-                    f"eval.{split}.{m}": v
+                    f"eval/{split}/{m}": v
                     for split, vals in eval_data.items()
                     for m, v in vals.items()
                 },
@@ -279,10 +367,12 @@ class Syncer:
         run_key = f"{cluster}:{experiment}:{run_id}"
         experiment_id = self._experiment_id(experiment)
 
+        start_ms = _parse_iso_ms(meta.get("created_at"))
         base_tags = {
             "project": str(meta.get("project", cfg.get("project", "unknown"))),
             "cluster": cluster,
             "run_dir": str(paths.root),
+            **_choice_tags(cfg, meta),
             **_tags_from_metadata(meta),
         }
 
@@ -295,6 +385,7 @@ class Syncer:
                 paths=paths,
                 fold=None,
                 cfg=cfg,
+                start_time=start_ms,
             )
             logger.info(f"Synced [{cluster}] {experiment}/{run_id} (single split)")
             return run.info.run_id
@@ -304,15 +395,24 @@ class Syncer:
             run_id,
             {TAG_RUN_ID: run_key, TAG_FOLD: "all"},
             extra_tags={**base_tags, TAG_IS_TOP_LEVEL: "true"},
+            start_time=start_ms,
         )
         parent_id = parent.info.run_id
         self._log_params_once(parent, cfg, paths)
         if model_stats := meta.get("model"):
-            self._log_values(parent_id, {f"model.{k}": v for k, v in model_stats.items()})
+            self._log_values(parent_id, {f"model/{k}": v for k, v in model_stats.items()})
 
         fold_evals: dict[int, dict[str, dict[str, float]]] = {}
         sig_parts: list[str] = []
         for k in fold_dirs:
+            fold_meta_path = paths.metadata(k)
+            fold_start = (
+                _parse_iso_ms(
+                    json.loads(fold_meta_path.read_text(encoding="utf-8")).get("created_at")
+                )
+                if fold_meta_path.exists()
+                else start_ms
+            )
             self._sync_unit_contents(
                 experiment_id=experiment_id,
                 run_name=f"fold_{k}",
@@ -320,6 +420,7 @@ class Syncer:
                 extra_tags={"mlflow.parentRunId": parent_id, TAG_IS_TOP_LEVEL: "false"},
                 paths=paths,
                 fold=k,
+                start_time=fold_start,
             )
             ep = paths.eval_metrics(k)
             if ep.exists():
@@ -340,8 +441,8 @@ class Syncer:
                         if metric_name in e and not math.isnan(e[metric_name])
                     ]
                     if vals:
-                        agg_metrics[f"eval.{split}.{metric_name}.mean"] = float(np.mean(vals))
-                        agg_metrics[f"eval.{split}.{metric_name}.std"] = float(np.std(vals, ddof=0))
+                        agg_metrics[f"eval/{split}/{metric_name}/mean"] = float(np.mean(vals))
+                        agg_metrics[f"eval/{split}/{metric_name}/std"] = float(np.std(vals, ddof=0))
             self._log_values(parent_id, agg_metrics)
             self.client.set_tag(parent_id, TAG_AGG_SIGNATURE, signature)
             if parent.info.status != RunStatus.to_string(RunStatus.FINISHED):

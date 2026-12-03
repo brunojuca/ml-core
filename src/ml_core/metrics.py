@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from hydra.utils import instantiate
@@ -41,21 +41,46 @@ class PooledR2Score(Metric):
 
 
 class RelativeL2Error(Metric):
-    """Mean over samples of ``||pred - true||_2 / ||true||_2`` (optionally on spatial gradients)."""
+    """Relative L2 error ``||pred - true||_2 / ||true||_2`` (optionally on spatial gradients).
+
+    ``reduction="sample"`` (default) averages the per-sample relative L2 error across samples.
+    ``reduction="global"`` pools squared errors and squared targets across the full split,
+    computing ``sqrt(sum(|pred - true|^2)) / sqrt(sum(|true|^2))`` (equivalently
+    ``sqrt(MSE) / rms(true)``).
+    """
 
     full_state_update = False
     higher_is_better = False
 
-    def __init__(self, gradient: bool = False, eps: float = 1e-12, **kwargs):
+    def __init__(
+        self,
+        gradient: bool = False,
+        reduction: Literal["sample", "global"] = "sample",
+        eps: float = 1e-12,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
+        if reduction not in ("sample", "global"):
+            raise ValueError(f"reduction must be 'sample' or 'global', got {reduction!r}")
         self.gradient = gradient
+        self.reduction = reduction
         self.eps = eps
-        self.add_state(
-            "total", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum"
-        )
-        self.add_state(
-            "count", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum"
-        )
+        if reduction == "sample":
+            self.add_state(
+                "total", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum"
+            )
+            self.add_state(
+                "count", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum"
+            )
+        else:
+            self.add_state(
+                "sum_sq_err", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum"
+            )
+            self.add_state(
+                "sum_sq_target",
+                default=torch.tensor(0.0, dtype=torch.float64),
+                dist_reduce_fx="sum",
+            )
 
     def _field(self, x: torch.Tensor) -> torch.Tensor:
         if self.gradient:
@@ -65,12 +90,20 @@ class RelativeL2Error(Metric):
     def update(self, preds: torch.Tensor, target: torch.Tensor) -> None:
         preds_f = self._field(preds.detach().to(torch.float64))
         target_f = self._field(target.detach().to(torch.float64))
-        err = (preds_f - target_f).norm(dim=1) / target_f.norm(dim=1).clamp_min(self.eps)
-        self.total += err.sum()
-        self.count += float(err.numel())
+        if self.reduction == "sample":
+            err = (preds_f - target_f).norm(dim=1) / target_f.norm(dim=1).clamp_min(self.eps)
+            self.total += err.sum()
+            self.count += float(err.numel())
+        else:
+            self.sum_sq_err += ((preds_f - target_f) ** 2).sum()
+            self.sum_sq_target += (target_f**2).sum()
 
     def compute(self) -> torch.Tensor:
-        return (self.total / self.count.clamp_min(1.0)).to(torch.float32)
+        if self.reduction == "sample":
+            return (self.total / self.count.clamp_min(1.0)).to(torch.float32)
+        return (self.sum_sq_err.sqrt() / self.sum_sq_target.sqrt().clamp_min(self.eps)).to(
+            torch.float32
+        )
 
 
 class SampleSSIM(StructuralSimilarityIndexMeasure):

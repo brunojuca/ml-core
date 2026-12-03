@@ -93,12 +93,13 @@ df = load_runs_df(
 table = df[
     [
         "tags.mlflow.runName",
-        "params.case.name",
-        "metrics.eval.test.rel_l2",
-        "metrics.eval.test.ssim",
-        "metrics.model.parameters",
+        "tags.model",
+        "tags.case",
+        "metrics.eval/test/rel_l2",
+        "metrics.eval/test/ssim",
+        "metrics.model/parameters",
     ]
-].sort_values(["params.case.name", "metrics.eval.test.rel_l2"])
+].sort_values(["tags.case", "metrics.eval/test/rel_l2"])
 
 # Export publication-ready LaTeX on demand (English, Portuguese, custom columns — anything!)
 print(table.to_latex(index=False, float_format="%.4f", booktabs=True))

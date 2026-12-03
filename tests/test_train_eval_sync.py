@@ -119,7 +119,7 @@ def test_single_split_train_sync_resume_eval_and_resync(tmp_path):
 
     ids_initial = sync_paths([runs_dir], tracking_uri=tracking_uri)
     df_initial = load_runs_df("single_split_exp", tracking_uri=tracking_uri)
-    assert df_initial.iloc[0]["metrics.training.epochs_run"] == 2.0
+    assert df_initial.iloc[0]["metrics.training/epochs_run"] == 2.0
 
     # 2. Resume the ALREADY-SYNCED & FINISHED run to 4 epochs and re-sync!
     # Also verify crash-safe CSV recovery if a previous resume was SIGKILLed after CSVLogger
@@ -158,13 +158,14 @@ def test_single_split_train_sync_resume_eval_and_resync(tmp_path):
 
     df = load_runs_df("single_split_exp", tracking_uri=tracking_uri)
     assert len(df) == 1
-    assert df.iloc[0]["metrics.training.epochs_run"] == 4.0
-    assert "metrics.training.best_epoch" in df.columns
-    assert "metrics.eval.test.rel_l2" in df.columns
+    assert df.iloc[0]["metrics.training/epochs_run"] == 4.0
+    assert "metrics.training/best_epoch" in df.columns
+    assert "metrics.eval/test/rel_l2" in df.columns
+    assert "metrics.system/ram_pct" in df.columns
     assert "metrics.epoch" not in df.columns
 
     client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
-    val_hist = client.get_metric_history(ids_resumed[0], "val_loss")
+    val_hist = client.get_metric_history(ids_resumed[0], "val/loss")
     assert {m.step for m in val_hist} == {0, 1, 2, 3}
 
 
@@ -299,5 +300,5 @@ def test_kfold_cv_train_eval_and_sync(tmp_path):
 
     df = load_runs_df("kfold_exp", tracking_uri=tracking_uri, top_level_only=True)
     assert len(df) == 1
-    assert "metrics.eval.test.rel_l2.mean" in df.columns
-    assert "metrics.eval.test.rel_l2.std" in df.columns
+    assert "metrics.eval/test/rel_l2/mean" in df.columns
+    assert "metrics.eval/test/rel_l2/std" in df.columns
