@@ -57,6 +57,9 @@ def test_slurm_launcher_dry_run_rocm_valid(tmp_path):
         assert "#SBATCH --gpus-per-node=4" in sbatch_text
         assert "#SBATCH --ntasks-per-node=4" in sbatch_text
         assert "PACK_SIZE=2" in sbatch_text
+        assert "#SBATCH --signal=B:USR1@120" in sbatch_text
+        assert "#SBATCH --requeue" in sbatch_text
+        assert "trap requeue_task USR1" in sbatch_text
 
         assert "singularity exec --rocm" in cmds_text
         assert "MIOPEN_USER_DB_PATH=/tmp/miopen-cache" in cmds_text
@@ -157,3 +160,72 @@ def test_slurm_launcher_emit_sbatch_to_bridge(tmp_path):
         assert Path(lines[0]).is_file()
         assert lines[1] == "/opt/containers/ml-base-rocm.sif"
         assert lines[2] == "/unmounted/lustre/data"
+
+
+def _render_script(tmp_path, commands: list[str]) -> Path:
+    from hydra_plugins.ml_slurm_launcher.launcher import MlSlurmLauncher
+
+    launcher = MlSlurmLauncher.__new__(MlSlurmLauncher)
+    launcher.params = {
+        "partition": "p",
+        "nodes": 1,
+        "tasks_per_node": 1,
+        "cpus_per_task": 1,
+        "mem_gb": 1,
+        "time": "00:10:00",
+        "array_parallelism": 1,
+        "gpus_per_node": 0,
+        "requeue_signal": "B:USR1@120",
+        "pack_size": len(commands),
+        "setup": [],
+    }
+    cmds = tmp_path / "commands.sh"
+    cmds.write_text("\n".join(commands) + "\n")
+    script = tmp_path / "job.sbatch"
+    script.write_text(launcher._render_sbatch(cmds, 1, tmp_path))
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "scontrol").write_text(f'#!/bin/bash\necho "$@" >> {tmp_path}/scontrol.log\n')
+    (bindir / "scontrol").chmod(0o755)
+    return script
+
+
+def _env(tmp_path):
+    import os
+
+    env = dict(os.environ)
+    env.update(
+        PATH=f"{tmp_path}/bin:{env['PATH']}",
+        SLURM_SUBMIT_DIR=str(tmp_path),
+        SLURM_ARRAY_JOB_ID="77",
+        SLURM_ARRAY_TASK_ID="0",
+        SLURM_JOB_ID="78",
+    )
+    return env
+
+
+def test_sbatch_pack_continues_after_failure_and_exits_nonzero(tmp_path):
+    import subprocess
+
+    marker = tmp_path / "ran_second"
+    script = _render_script(tmp_path, ["false", f"touch {marker}"])
+    proc = subprocess.run(["bash", str(script)], env=_env(tmp_path), capture_output=True, text=True)
+    assert proc.returncode == 1
+    assert marker.exists()
+    assert "1 command(s) failed" in proc.stderr
+
+
+def test_sbatch_requeues_array_task_on_signal(tmp_path):
+    import signal
+    import subprocess
+    import time
+
+    script = _render_script(tmp_path, ["sleep 3"])
+    proc = subprocess.Popen(
+        ["bash", str(script)], env=_env(tmp_path), stdout=subprocess.PIPE, text=True
+    )
+    time.sleep(1.0)
+    proc.send_signal(signal.SIGUSR1)
+    proc.wait(timeout=10)
+    log = (tmp_path / "scontrol.log").read_text()
+    assert log.strip() == "requeue 77_0"

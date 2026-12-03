@@ -71,6 +71,8 @@ Before submitting, the launcher validates:
 - **DDP alignment:** when `gpus_per_node > 0`, `tasks_per_node` must match `gpus_per_node` (prevents requesting 4 GPUs with 1 task and leaving 3 GPUs idle).
 - **Container & bind existence (on live submission):** verifies the `.sif` image and every host bind source path exist on the login node before queueing.
 - **Collision-free sweeps:** multi-job sweeps auto-assign unique per-job suffixes (`slurm<job_id>_j<idx>`) unless you explicitly pin `run_suffix=` (e.g., for K-fold CV).
+- **Time-limit requeue:** with `requeue_signal` set (default `B:USR1@120`), the script adds `#SBATCH --requeue` and traps the signal in the batch shell. About 2 minutes before the time limit it runs `scontrol requeue <array_job>_<task>`; the next attempt keeps the same `SLURM_ARRAY_JOB_ID`, so it reuses the run directory and resumes from `last.ckpt` (at most one epoch is lost). Set `requeue_signal: null` to disable.
+- **Packs keep going:** inside a pack, a failing run no longer stops the remaining runs; the array task exits with status 1 at the end if any run failed, so `sacct` shows the failure.
 
 ### Always Dry-Run First
 

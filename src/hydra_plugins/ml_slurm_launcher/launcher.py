@@ -30,6 +30,12 @@ def _filter_launcher_overrides(overrides: Sequence[str]) -> list[str]:
     return filtered
 
 
+def _signal_name(spec: str) -> str:
+    """``"B:USR1@120"`` -> ``"USR1"`` (Slurm ``--signal`` syntax)."""
+    name = spec.split(":", 1)[1] if ":" in spec else spec
+    return name.split("@", 1)[0]
+
+
 class MlSlurmLauncher(Launcher):
     """Generates a Slurm array script wrapping ``singularity exec`` / ``apptainer exec``.
 
@@ -207,13 +213,36 @@ class MlSlurmLauncher(Launcher):
             headers.append(f"#SBATCH --gres={gres}")
         elif int(p["gpus_per_node"]) > 0:
             headers.append(f"#SBATCH --gpus-per-node={int(p['gpus_per_node'])}")
-        if sig := p.get("requeue_signal"):
+        sig = p.get("requeue_signal")
+        if sig:
             headers.append(f"#SBATCH --signal={sig}")
+            headers.append("#SBATCH --requeue")
         for extra in p.get("additional_sbatch") or []:
             headers.append(f"#SBATCH {extra}")
 
         setup_lines = [str(line) for line in (p.get("setup") or [])]
         pack_size = int(p["pack_size"])
+
+        requeue_lines: list[str] = []
+        if sig:
+            # The signal goes to the batch shell ("B:" prefix), not to srun, so the
+            # shell must handle it: requeue this array task and let Slurm stop it.
+            # The next attempt resumes from last.ckpt (trainer.auto_resume).
+            signame = _signal_name(str(sig))
+            requeue_lines = [
+                "requeue_task() {",
+                '    echo "[ml-slurm] Received '
+                + signame
+                + ': requeueing ${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID:-0}"',
+                '    if [[ -n "${SLURM_ARRAY_JOB_ID:-}" ]]; then',
+                '        scontrol requeue "${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}"',
+                "    else",
+                '        scontrol requeue "${SLURM_JOB_ID}"',
+                "    fi",
+                "}",
+                f"trap requeue_task {signame}",
+                "",
+            ]
 
         body = [
             "",
@@ -224,19 +253,37 @@ class MlSlurmLauncher(Launcher):
             "",
             f"PACK_SIZE={pack_size}",
             f"COMMANDS_FILE={shlex.quote(str(commands_file))}",
+            *requeue_lines,
             "TASK_ID=${SLURM_ARRAY_TASK_ID:-0}",
             "START_LINE=$((TASK_ID * PACK_SIZE + 1))",
             "END_LINE=$((START_LINE + PACK_SIZE - 1))",
             "",
             'echo "[ml-slurm] Job ${SLURM_JOB_ID:-local} task ${TASK_ID} running lines ${START_LINE}..${END_LINE}"',
+            "# A failing run must not skip the remaining runs of the pack.",
+            "set +e",
+            "FAILED=0",
             'for LINE_NUM in $(seq "$START_LINE" "$END_LINE"); do',
             '    CMD=$(sed -n "${LINE_NUM}p" "$COMMANDS_FILE")',
             '    if [[ -z "$CMD" ]]; then',
             "        break",
             "    fi",
             '    echo "[ml-slurm] Executing: $CMD"',
-            '    eval "$CMD"',
+            "    # Run in the background and wait, so the shell can handle the signal.",
+            '    eval "$CMD" &',
+            "    PID=$!",
+            '    wait "$PID"',
+            "    STATUS=$?",
+            '    while kill -0 "$PID" 2>/dev/null; do wait "$PID"; STATUS=$?; done',
+            '    if [[ "$STATUS" -ne 0 ]]; then',
+            '        echo "[ml-slurm] Line ${LINE_NUM} failed with status ${STATUS}" >&2',
+            "        FAILED=$((FAILED + 1))",
+            "    fi",
             "done",
+            "",
+            'if [[ "$FAILED" -gt 0 ]]; then',
+            '    echo "[ml-slurm] ${FAILED} command(s) failed in this task" >&2',
+            "    exit 1",
+            "fi",
             "",
         ]
         return "\n".join(headers + body)

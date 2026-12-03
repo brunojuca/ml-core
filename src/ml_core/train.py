@@ -57,6 +57,20 @@ def _resolve_units(cfg: DictConfig) -> list[int | None]:
     return list(range(int(k_folds)))
 
 
+def _deterministic_flag(value: Any) -> bool | str:
+    """Map ``trainer.deterministic`` to Lightning's ``True | False | "warn"``."""
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v == "warn":
+            return "warn"
+        if v in ("true", "1", "yes"):
+            return True
+        if v in ("false", "0", "no", ""):
+            return False
+        raise ValueError(f"trainer.deterministic must be true, false or 'warn', got {value!r}.")
+    return bool(value)
+
+
 def _device_name() -> str | None:
     if not torch.cuda.is_available():
         return None
@@ -238,7 +252,7 @@ def train_unit(cfg: DictConfig, paths: RunPaths, fold: int | None) -> None:
         num_nodes=int(cfg.trainer.get("num_nodes", 1)),
         strategy=cfg.trainer.get("strategy", "auto"),
         precision=cast(Any, str(cfg.trainer.precision)),
-        deterministic=bool(cfg.trainer.get("deterministic", False)),
+        deterministic=_deterministic_flag(cfg.trainer.get("deterministic", False)),
         fast_dev_run=cfg.trainer.get("fast_dev_run", False),
         gradient_clip_val=cfg.trainer.get("gradient_clip_val"),
         log_every_n_steps=int(cfg.trainer.get("log_every_n_steps", 1)),

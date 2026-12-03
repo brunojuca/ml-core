@@ -62,4 +62,5 @@ mlflow ui --backend-store-uri "sqlite:///$HOME/.ml-hub/mlflow.db"
 - **[Configuration Schema Reference](docs/config_reference.md)** — Every required (`???`) vs. optional config field, typo/validation guards, and environment variables.
 - **[Environments, Shared Containers & Packaging](docs/environments.md)** — Single `Dockerfile` for CUDA 12/13 & AMD ROCm, standalone Git/PyPI usage vs. co-development editable venvs, `submit_slurm.sh`, private GHCR, and optional interactive JupyterLab on HPC.
 - **[Training, DDP, Sweeps & Evaluation](docs/training_and_eval.md)** — Standard split vs. K-fold CV, YAML-driven train/eval metrics, multi-GPU DDP, Slurm array sweeps (`dry_run`, `array_parallelism`, `pack_size`), auto-resume, and cross-machine path rebasing.
+- **[Reproducibility Checklist](docs/reproducibility.md)** — What each run records, what it does not, and the rules to follow before reporting a number.
 - **[MLflow Hub & Analysis](docs/mlflow_hub.md)** — Why `ml-sync` exists (and direct-logging trade-offs in MLflow 3.x), single local Hub vs. per-project DB override, DDP safety, `ml-pull`, and querying with `load_runs_df()`.

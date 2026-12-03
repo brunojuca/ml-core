@@ -50,7 +50,7 @@ class TrainerConfig:
     devices: Any = 1
     num_nodes: int = 1
     strategy: str = "auto"
-    deterministic: bool = False
+    deterministic: Any = False  # true, false or "warn" (Lightning semantics)
     fast_dev_run: Any = False
     gradient_clip_val: float | None = None
     log_every_n_steps: int = 1
@@ -86,6 +86,9 @@ class RunConfig:
     scheduler: dict[str, Any] | None = None
     metrics: dict[str, Any] = field(default_factory=dict)
     callbacks: dict[str, Any] = field(default_factory=dict)
+    # Importable packages whose version, install path and git state are recorded
+    # in run_metadata.json (e.g. editable installs of sibling repositories).
+    provenance_packages: list[str] = field(default_factory=list)
     paths: PathsConfig = field(default_factory=PathsConfig)
     cluster: ClusterConfig = field(default_factory=ClusterConfig)
 
