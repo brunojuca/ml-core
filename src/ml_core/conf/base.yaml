@@ -1,0 +1,43 @@
+# Reusable base config inherited by ml_core/conf/config.yaml and downstream project configs.
+# Scientifically consequential fields remain ??? so validate_config() forces explicit choices.
+project: ml-core
+experiment: ???
+run: ???
+run_suffix: null
+seed: ???
+folds: null
+use_slurm_array_as_fold: false
+base_model: null
+monitor: val_loss
+monitor_mode: min
+
+data: ???
+model: ???
+criterion: ???
+optimizer: ???
+scheduler: null
+
+normalization:
+  input: ???
+  output: ???
+
+metrics: {}
+callbacks: {}
+
+trainer:
+  max_epochs: ???
+  patience: ???
+  precision: ???
+  matmul_precision: high
+  accelerator: auto
+  devices: 1
+  num_nodes: 1
+  strategy: auto
+  deterministic: false
+  fast_dev_run: false
+  gradient_clip_val: null
+  log_every_n_steps: 1
+  enable_progress_bar: true
+  save_last: true
+  auto_resume: true
+  system_metrics_every_n_epochs: 1

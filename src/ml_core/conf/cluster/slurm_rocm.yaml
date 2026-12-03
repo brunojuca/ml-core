@@ -1,0 +1,38 @@
+# @package _global_
+# Generic AMD ROCm (e.g., Instinct MI300A / gfx942) Slurm + Singularity base profile.
+#
+# Do NOT submit with this file directly — inherit it in a gitignored cluster profile
+# (e.g., configs/cluster/my_amd_cluster.yaml, gitignored) and fill in all required (???) fields.
+defaults:
+  - override /hydra/launcher: ml_slurm
+
+cluster:
+  name: ???
+
+hydra:
+  launcher:
+    job_name: ${experiment}
+    partition: ???
+    account: null
+    qos: null
+    nodes: 1
+    gpus_per_node: ???
+    gres: null
+    tasks_per_node: 1
+    cpus_per_task: ???
+    mem_gb: ???
+    time: ???
+    array_parallelism: ???
+    pack_size: 1
+    runtime: singularity
+    gpu_flag: --rocm
+    container: ???
+    python_bin: ${oc.env:ML_PYTHON_BIN,/opt/ml/bin/python3}
+    binds: []
+    env:
+      ML_DATA_ROOT: ${paths.data_dir}
+      ML_RUNS_DIR: ${paths.runs_dir}
+      ML_CLUSTER: ${cluster.name}
+      # Prevent MIOpen SQLite cache lock contention across parallel Slurm array tasks on NFS/Lustre.
+      MIOPEN_USER_DB_PATH: /tmp/miopen-cache
+      MIOPEN_CUSTOM_CACHE_DIR: /tmp/miopen-cache

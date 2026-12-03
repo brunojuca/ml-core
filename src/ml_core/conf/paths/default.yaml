@@ -1,0 +1,3 @@
+data_dir: ${oc.env:ML_DATA_ROOT,data}
+runs_dir: ${oc.env:ML_RUNS_DIR,runs}
+hub_dir: ${oc.env:ML_HUB_DIR,${oc.env:HOME}/.ml-hub}

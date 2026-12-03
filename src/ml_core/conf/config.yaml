@@ -1,0 +1,14 @@
+defaults:
+  - base
+  - paths: default
+  - cluster: local
+  - _self_
+
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: ${paths.runs_dir}/.hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  sweep:
+    dir: ${paths.runs_dir}/.hydra/multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}
+    subdir: ${hydra.job.num}
