@@ -63,7 +63,8 @@ def test_slurm_launcher_dry_run_rocm_valid(tmp_path):
 
         assert "singularity exec --rocm" in cmds_text
         assert "MIOPEN_USER_DB_PATH=/tmp/miopen-cache" in cmds_text
-        assert "hydra/launcher=basic" in cmds_text
+        assert "hydra/launcher" not in cmds_text
+        assert "hydra.launcher." not in cmds_text
         assert "run_suffix=slurm${SLURM_ARRAY_JOB_ID:-0}_j0" in cmds_text
         assert "run_suffix=slurm${SLURM_ARRAY_JOB_ID:-0}_j2" in cmds_text
         assert "trainer.devices=${SLURM_NTASKS_PER_NODE:-1}" in cmds_text
@@ -344,3 +345,23 @@ def test_parallel_pack_rejects_ddp(tmp_path):
         launcher.setup(hydra_context=None, task_function=lambda _: None, config=cfg)
         with pytest.raises(ValueError, match="pack_parallel"):
             launcher.launch(job_overrides=[["model=a"]], initial_job_idx=0)
+
+
+def test_job_overrides_compose_with_cluster_profile():
+    """Regression: a compute-node job keeps cluster=<profile>, whose defaults select ml_slurm
+    and set hydra.launcher.* keys; forcing hydra/launcher=basic made composition fail."""
+    from hydra_plugins.ml_slurm_launcher.launcher import _filter_launcher_overrides
+
+    overrides = _filter_launcher_overrides(
+        [
+            "experiment=test_sweep",
+            "cluster=slurm_nvidia",
+            "cluster.name=x",
+            "hydra/launcher=ml_slurm",
+            "hydra.launcher.partition=p",
+        ]
+    )
+    assert overrides == ["experiment=test_sweep", "cluster=slurm_nvidia", "cluster.name=x"]
+    with initialize_config_module(version_base="1.3", config_module="ml_core.conf"):
+        cfg = compose(config_name="config", overrides=overrides, return_hydra_config=True)
+    assert cfg.cluster.name == "x"
