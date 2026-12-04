@@ -54,6 +54,12 @@ How the images stay reproducible:
 - **Same torch on every backend.** CUDA and ROCm images run the same torch version; kernels still differ, so compare results across backends with care.
 - **ROCm drivers.** The ROCm wheel bundles the ROCm 7.2 user-space libraries; the cluster's amdgpu kernel driver must support ROCm 7.2.
 
+Disk on the build machine: a build that fails keeps its downloaded wheels (a few GB) in a BuildKit
+cache, so running it again resumes the downloads; a successful build empties that cache. Set
+`KEEP_UV_CACHE=1` to keep it for faster repeated builds. Docker still keeps build layers and old
+images: `docker system df` shows the usage, `docker builder prune` drops the build cache and
+`docker image prune` drops untagged images.
+
 ---
 
 ## 4. Cluster Login-Node Setup (One-Time per Cluster)
