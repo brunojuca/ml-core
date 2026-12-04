@@ -55,7 +55,7 @@ dependencies = ["ml-core"]
 ml-core = { git = "https://github.com/brunojuca/ml-core.git", branch = "main" }
 ```
 
-On a cluster you clone only the project; ml-core and its helper scripts are inside the shared image. See [Environments](docs/environments.md#4-cluster-login-node-setup-one-time-per-cluster).
+On a cluster you clone only the project and run [`containers/cluster_setup.sh`](containers/cluster_setup.sh) on it: it builds a venv on the shared image from the project's `uv.lock` and installs the `ml-submit` helper. See [Environments](docs/environments.md#4-cluster-login-node-setup-one-time-per-cluster).
 
 ---
 

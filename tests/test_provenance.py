@@ -139,5 +139,8 @@ def test_locked_requirements_script_skips_torch():
     assert out.returncode == 0, out.stderr
     names = [line.split("==")[0].lower() for line in out.stdout.splitlines()]
     assert "lightning" in names and "hydra-core" in names
-    assert not any(n in ("torch", "triton") or n.startswith("nvidia-") for n in names)
+    assert not any(n in ("torch", "triton") or n.startswith("cuda-") for n in names)
+    # CUDA runtime wheels go (the image provides them); the NVML bindings stay.
+    assert not any(n.startswith("nvidia-") and n != "nvidia-ml-py" for n in names)
+    assert "nvidia-ml-py" in names
     assert all("==" in line for line in out.stdout.splitlines())

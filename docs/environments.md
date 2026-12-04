@@ -18,11 +18,11 @@ Do **not** build a separate 8 GB container for every research repo. Instead:
 
 1. Build **one shared base image per hardware backend** from `ml-core`'s single unified [Dockerfile](../containers/Dockerfile) (`cu126`, `cu130`, `rocm`) and push to private **GHCR**.
 2. Pull the matching `.sif` once onto each cluster (`~/containers/ml-base-<backend>.sif`).
-3. Inside each project repo on the cluster, run [setup_project_venv.sh](../containers/setup_project_venv.sh) once to create a lightweight **layered editable venv** (`.venv-cluster`) on top of the shared `.sif`.
+3. Inside each project repo on the cluster, run [cluster_setup.sh](../containers/cluster_setup.sh) once to create a lightweight **layered venv** (`.venv-cluster`) on top of the shared `.sif`.
 
 ### Why This Solves Both Container Sprawl and Local Iteration
 - PyTorch, CUDA/ROCm, Lightning, Hydra, and MLflow live inside the read-only base `.sif` under `/opt` (world-readable for non-root Singularity users, rebuilt only when upgrading PyTorch/CUDA/ROCm).
-- `setup_project_venv.sh` installs your project's pure-Python dependencies (e.g., `tensorly`, `h5py`) into `.venv-cluster` at the exact versions in the project's `uv.lock` (`--no-deps`), skipping `torch`/`triton`/CUDA wheels so the `.sif`'s CUDA/ROCm PyTorch is never touched. Without a `uv.lock` (or with `LOCKED=0`) it falls back to resolving from `pyproject.toml` and warns that versions are not pinned.
+- `cluster_setup.sh` installs your project's pure-Python dependencies (e.g., `tensorly`, `h5py`) into `.venv-cluster` at the exact versions in the project's `uv.lock` (`--no-deps`), skipping `torch`/`triton`/CUDA wheels so the `.sif`'s CUDA/ROCm PyTorch is never touched. A project must have a committed `uv.lock`.
 - The project itself is installed **editable (`-e`)** inside `.venv-cluster`, so a `git pull` of the project takes effect with **zero container rebuilds**. Its git dependencies (ml-core, your own libraries) come at the commits pinned in its `uv.lock`; re-run the setup after the lock changes.
 
 ---
@@ -106,27 +106,46 @@ export UV_NO_SYNC=1    # otherwise the next `uv run` reinstalls the locked commi
 
 ### Step B: Create the project's layered venv
 
-From the project repo root on the login node:
+[`containers/cluster_setup.sh`](../containers/cluster_setup.sh) does the whole project setup
+from the project's root:
 
 ```bash
-bash /path/to/setup_project_venv.sh ~/containers/ml-base-cu126.sif .venv-cluster .
+cluster_setup.sh ~/containers/ml-base-cu126.sif --cluster cluster_a
 ```
 
-It creates `.venv-cluster` on top of the image (`--system-site-packages`, so the image's GPU
-PyTorch is used), installs everything in the project's `uv.lock` except torch, triton and
-CUDA/ROCm wheels with `--no-deps`, then installs the project itself editable. Git
-dependencies are installed at their locked commits. Private `git+ssh` dependencies need
-`openssh-client` in the image (images built from this version on) and your key in `~/.ssh`;
-a project can instead fetch them on the host first (with host git and your ssh key) and
-install them from the local clone.
+1. Exports the project's `uv.lock` without torch, triton and CUDA/ROCm wheels.
+2. Fetches each git dependency (ml-core, your own libraries) at its locked commit into
+   `.deps/`, with the login node's git, so private repos use your ssh key.
+3. Creates `.venv-cluster` on top of the image (`--system-site-packages`, so the image's GPU
+   PyTorch is used), installs the locked packages with `--no-deps` and the project editable.
+4. Installs `~/bin/ml-submit` (from the locked ml-core), creates `.env` from `.env.example`,
+   sets `ML_PYTHON_BIN` there, and with `--cluster NAME` writes `configs/cluster/NAME.yaml` from
+   the project's `configs/cluster/example.yaml.template` with the image path filled in.
+5. Imports every git or editable package inside the image and prints its commit.
 
-Pass more paths to install sibling clones editable instead (debugging only; such runs are
-not reproducible from the lock, and `provenance_packages` records their commit and diff):
+Re-run it after a `git pull` that changes `uv.lock`. `--help` lists all options.
+Without a project wrapper (below), take the script from an ml-core checkout or from the image:
+`singularity exec <sif> cat /opt/ml/containers/cluster_setup.sh > cluster_setup.sh`.
 
-```bash
-bash /path/to/setup_project_venv.sh ~/containers/ml-base-cu126.sif .venv-cluster \
-  . ../ml-core ../other-lib
+**Calling it from a project.** The script should come from the ml-core commit the project
+pins, so a project keeps a short wrapper, `scripts/cluster_setup.sh`, that reads that commit
+from `uv.lock`, fetches ml-core into `.deps/ml-core` and runs the script from there (with
+`--dev`, it uses `../ml-core` instead). Any project can copy the wrapper from a project that
+already has one; the only assumption is a git source for ml-core in `uv.lock`.
+
+**Dev mode.** `--dev` installs local clones editable instead of the locked commits, for
+debugging on a GPU before pushing. Such runs record each clone's commit and diff
+(`provenance_packages`) but are not reproducible from the lock. Without arguments it uses
+`../ml-core` plus the repos listed by the project:
+
+```toml
+# project pyproject.toml
+[tool.ml-core.cluster-setup]
+dev-repos = ["../my-lib", "../my-other-lib"]   # paths relative to the project root
+extra = "cu126"                                # lock extra to export (optional)
 ```
+
+`.venv-cluster/SETUP_MODE` says `locked` or `dev`.
 
 ### Step C: Create a private cluster profile (`configs/cluster/<name>.yaml`, gitignored) + `.env`
 

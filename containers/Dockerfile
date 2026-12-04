@@ -2,7 +2,7 @@
 # Single multi-stage Dockerfile for ALL hardware backends (NVIDIA CUDA 12/13, AMD ROCm, CPU).
 #
 # Build ONE shared base image per hardware backend, push to private GHCR, pull as .sif on clusters,
-# and layer thin editable project venvs (`setup_project_venv.sh`) on top — never build per-project
+# and layer thin editable project venvs (`cluster_setup.sh`) on top — never build per-project
 # containers for pure-Python research repos!
 #
 # Examples:
