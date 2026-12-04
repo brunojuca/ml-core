@@ -156,7 +156,6 @@ class MlSlurmLauncher(Launcher):
 
     def _build_inner_command(self, overrides: Sequence[str], job_idx: int, total_jobs: int) -> str:
         p = self.params
-        runtime = str(p.get("runtime", "singularity"))
         python_bin = str(p.get("python_bin", "/opt/ml/bin/python3"))
         cfg_args = self._resolve_config_args()
         clean_overrides = _filter_launcher_overrides(overrides)
@@ -174,6 +173,12 @@ class MlSlurmLauncher(Launcher):
             clean_overrides.append("trainer.num_nodes=${SLURM_JOB_NUM_NODES:-1}")
 
         py_cmd = [python_bin, "-m", "ml_core.train", *cfg_args, *clean_overrides]
+        return self.wrap_command(py_cmd)
+
+    def wrap_command(self, py_cmd: Sequence[str]) -> str:
+        """Wrap a Python command in ``srun [container exec]`` as this profile prescribes."""
+        p = self.params
+        runtime = str(p.get("runtime", "singularity"))
         py_cmd_str = " ".join(tok if "${SLURM_" in tok else shlex.quote(tok) for tok in py_cmd)
 
         # Parallel packs: steps share the allocation (--overlap) and each one is pinned to
@@ -373,11 +378,13 @@ class MlSlurmLauncher(Launcher):
             "done",
         ]
 
-    def launch(
-        self, job_overrides: Sequence[Sequence[str]], initial_job_idx: int
-    ) -> Sequence[JobReturn]:
+    def submit_commands(self, commands: Sequence[str]) -> tuple[Path, Path, str]:
+        """Write ``commands.sh`` + ``submit.sbatch`` and submit them (or dry-run / emit).
+
+        Returns ``(sbatch_script, commands_file, job_id)``. Used by sweeps (``launch``) and by
+        ``ml-submit --eval`` (``ml_core.submit_eval``).
+        """
         self._validate_params()
-        assert self.config is not None
         p = self.params
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         submit_root = Path(str(p.get("submit_dir", ".slurm"))).expanduser().resolve() / stamp
@@ -385,11 +392,6 @@ class MlSlurmLauncher(Launcher):
         submit_root.mkdir(parents=True, exist_ok=True)
         logs_dir.mkdir(parents=True, exist_ok=True)
 
-        total_jobs = len(job_overrides)
-        commands = [
-            self._build_inner_command(ov, initial_job_idx + idx, total_jobs)
-            for idx, ov in enumerate(job_overrides)
-        ]
         commands_file = submit_root / "commands.sh"
         commands_file.write_text("\n".join(commands) + "\n", encoding="utf-8")
 
@@ -438,6 +440,18 @@ class MlSlurmLauncher(Launcher):
             job_id = res.stdout.strip()
             log.info(f"Submitted Slurm array: {job_id} ({sbatch_script})")
             print(f"[ml-slurm] Submitted: {job_id} ({sbatch_script})")
+        return sbatch_script, commands_file, job_id
+
+    def launch(
+        self, job_overrides: Sequence[Sequence[str]], initial_job_idx: int
+    ) -> Sequence[JobReturn]:
+        assert self.config is not None
+        total_jobs = len(job_overrides)
+        commands = [
+            self._build_inner_command(ov, initial_job_idx + idx, total_jobs)
+            for idx, ov in enumerate(job_overrides)
+        ]
+        sbatch_script, commands_file, job_id = self.submit_commands(commands)
 
         returns: list[JobReturn] = []
         for idx, ov in enumerate(job_overrides):

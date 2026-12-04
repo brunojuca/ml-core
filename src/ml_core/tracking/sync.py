@@ -41,6 +41,7 @@ TAG_SYNCED_SYS_ROWS = "ml_core.synced_sys_rows"
 TAG_METADATA = "ml_core.metadata_mtime"
 TAG_EVAL_METRICS = "ml_core.eval_metrics_mtime"
 TAG_AGG_SIGNATURE = "ml_core.agg_signature"
+TAG_EVAL_INFO = "ml_core.eval_info_mtime"
 
 
 def _batched(items: list, n: int):
@@ -148,6 +149,8 @@ def _tags_from_metadata(meta: dict[str, Any]) -> dict[str, str]:
         tags["slurm.job_id"] = str(meta["slurm"]["job_id"])
     if meta.get("runtime", {}).get("container"):
         tags["runtime.container"] = str(meta["runtime"]["container"])
+    if meta.get("runtime", {}).get("setup_mode"):
+        tags["setup_mode"] = str(meta["runtime"]["setup_mode"])
     if meta.get("training", {}).get("gpu"):
         tags["hardware.gpu"] = str(meta["training"]["gpu"])
     return tags
@@ -270,6 +273,19 @@ class Syncer:
     def _mark_synced(self, run_id: str, tag: str, path: Path) -> None:
         self.client.set_tag(run_id, tag, self._file_sig(path))
 
+    def _sync_eval_info(self, run, paths: RunPaths) -> None:
+        """Tag the top-level run with how its eval metrics were computed (eval_info.json)."""
+        path = paths.eval_info
+        if not self._changed(run, TAG_EVAL_INFO, path):
+            return
+        info = json.loads(path.read_text(encoding="utf-8"))
+        run_id = run.info.run_id
+        for key in ("signature", "created_at", "setup_mode", "metrics_file", "slurm_job_id"):
+            if info.get(key) is not None:
+                self.client.set_tag(run_id, f"eval.{key}", str(info[key]))
+        self._log_file(run_id, path)
+        self._mark_synced(run_id, TAG_EVAL_INFO, path)
+
     def _sync_unit_contents(
         self,
         experiment_id: str,
@@ -387,6 +403,14 @@ class Syncer:
                 cfg=cfg,
                 start_time=start_ms,
             )
+            self._sync_eval_info(run, paths)
+            # Baselines have no training to finish: mark them done once they have metrics.
+            if (
+                cfg.get("kind") == "baseline"
+                and paths.eval_metrics(None).exists()
+                and run.info.status != RunStatus.to_string(RunStatus.FINISHED)
+            ):
+                self.client.set_terminated(run.info.run_id, "FINISHED")
             logger.info(f"Synced [{cluster}] {experiment}/{run_id} (single split)")
             return run.info.run_id
 
@@ -448,6 +472,7 @@ class Syncer:
             if parent.info.status != RunStatus.to_string(RunStatus.FINISHED):
                 self.client.set_terminated(parent_id, "FINISHED")
 
+        self._sync_eval_info(parent, paths)
         logger.info(f"Synced [{cluster}] {experiment}/{run_id} ({len(fold_dirs)} folds)")
         return parent_id
 

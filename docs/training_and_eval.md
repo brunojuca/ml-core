@@ -145,5 +145,29 @@ ml-eval "$ML_RUNS_DIR/<experiment>/<run_id>" --test \
   -s metrics.r2._target_=ml_core.metrics.PooledR2Score
 ```
 
-- **Outputs:** flat `eval_metrics.json` and `per_sample_<split>.csv` (plus `per_group_<split>.csv` when the dataset defines `group(idx)`).
+- **Outputs (in the run folder):** `eval_metrics.json` (split metrics), `per_sample_<split>.csv` (plus `per_group_<split>.csv` when the dataset defines `group(idx)`), and `eval_info.json`: the splits, the resolved metric set, the checkpoints used, the package commits, the venv's `SETUP_MODE` and the Slurm job. `ml-sync` logs the metrics as `eval/<split>/<metric>` and tags the run with `eval.signature`, `eval.created_at`, `eval.setup_mode`, `eval.metrics_file`.
+- **`--skip-done`:** skip runs whose `eval_info.json` matches the request (same splits, metric set and checkpoints). A retrained or resumed run, or a new metrics YAML, is evaluated again. A code fix is not detected: after one, evaluate without `--skip-done` (or with `--force` on the cluster).
+- **Skipped always:** baseline runs (`kind: baseline` in `config.yaml`, written by a training-free baseline with its own `eval_metrics.json`) and runs without `best.ckpt` (listed as a warning).
 - **Cross-machine path rebasing:** if you pull checkpoints from a remote cluster (`ml-pull cluster_a --include-ckpts`) and evaluate them locally where the dataset lives at your local `$ML_DATA_ROOT`, `ml-eval` automatically rebases the baked remote `paths.data_dir` prefix onto your local `$ML_DATA_ROOT` without modifying `config.yaml`.
+
+### On a cluster: `ml-submit --eval`
+
+Evaluate where the checkpoints and data are, with the same cluster profile as training. From the project root on the login node:
+
+```bash
+# Dry-run: writes submit.sbatch + commands.sh (one line per run) under $ML_RUNS_DIR/.slurm/
+ml-submit <sif> --eval cluster=<name> --dry-run \
+  -- runs/<experiment> --test -m configs/metrics/<eval>.yaml
+
+# Submit
+ml-submit <sif> --eval cluster=<name> \
+  -- runs/<experiment> --test -m configs/metrics/<eval>.yaml
+```
+
+- Before `--`: the cluster profile, any `hydra.launcher.*` override (`pack_size`, `time`, ...), `--dry-run`, `--force`. After `--`: the `ml-eval` arguments, unchanged; several targets are fine.
+- Each run to evaluate is one line of the array, packed like training (`pack_size`, `pack_parallel`). The job is named `ml-eval` and is not requeued. Logs go to `$ML_RUNS_DIR/.slurm/logs/`.
+- Runs already evaluated the same way are left out, so re-running the same command after more runs finish evaluates only the new ones. `--force` re-evaluates everything.
+- Evaluate final runs from the environment they were trained in (`.venv-cluster/SETUP_MODE` = `locked`); `eval_info.json` records it.
+
+Then, on your workstation, `ml-pull <cluster>` brings `eval_metrics.json` and `eval_info.json` into MLflow (see [mlflow_hub.md](mlflow_hub.md)).
+

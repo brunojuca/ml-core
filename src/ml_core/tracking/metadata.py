@@ -144,6 +144,15 @@ def package_provenance(name: str) -> tuple[dict[str, Any], str | None]:
     return info, diff
 
 
+def setup_mode() -> str | None:
+    """Mode ``cluster_setup.sh`` built this venv in (``locked`` or ``dev``), if it did."""
+    marker = Path(sys.prefix) / "SETUP_MODE"
+    try:
+        return marker.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
 def installed_distributions() -> list[str]:
     """Sorted ``name==version`` list of every installed distribution."""
     seen: dict[str, str] = {}
@@ -238,6 +247,7 @@ def collect_run_metadata(cfg: DictConfig) -> tuple[dict[str, Any], str | None]:
             "hip": getattr(torch.version, "hip", None),
             "container": os.environ.get("SINGULARITY_NAME") or os.environ.get("APPTAINER_NAME"),
             "container_image": _container_info(),
+            "setup_mode": setup_mode(),
             "distributions_sha256": hashlib.sha256("\n".join(distributions).encode()).hexdigest(),
         },
         "packages": packages,

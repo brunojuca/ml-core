@@ -18,14 +18,23 @@
 #     experiment=my_study model=model_a,model_b 'case=glob(*)' \
 #     cluster=cluster_a
 #
+#   # Evaluate finished runs with the same cluster profile (one array line per run; runs
+#   # already evaluated the same way are skipped unless --force). After `--`: ml-eval args.
+#   bash submit_slurm.sh ~/containers/ml-base-cu126.sif --eval cluster=cluster_a \
+#     -- runs/my_study --test -m configs/metrics/eval.yaml
+#
 # Without an ml-core checkout, copy it out of the image once and call it `ml-submit`:
 #   singularity exec <base.sif> cat /opt/ml/containers/submit_slurm.sh > ~/bin/ml-submit
 
 set -euo pipefail
 
-SIF="${1:?Usage: submit_slurm.sh <base.sif> [--] <ml-train args...>}"
+SIF="${1:?Usage: submit_slurm.sh <base.sif> [--eval] [--] <args...>}"
 shift
-if [[ "${1:-}" == "--" ]]; then
+MODE=train
+if [[ "${1:-}" == "--eval" ]]; then
+  MODE=eval
+  shift
+elif [[ "${1:-}" == "--" ]]; then
   shift
 fi
 
@@ -54,8 +63,13 @@ PARENT_DIR="$(cd .. && pwd)"
 MARKER_FILE="$(mktemp "$PWD/.sbatch_emit.XXXXXX")"
 trap 'rm -f "$MARKER_FILE"' EXIT
 
-"$RUNTIME" exec -B "$PARENT_DIR" -B "$PWD" "$SIF" \
-  "$PYTHON_BIN" -m ml_core.train -m "$@" "hydra.launcher.emit_sbatch_to=$MARKER_FILE"
+if [[ "$MODE" == "eval" ]]; then
+  "$RUNTIME" exec -B "$PARENT_DIR" -B "$PWD" "$SIF" \
+    "$PYTHON_BIN" -m ml_core.submit_eval --emit-sbatch-to "$MARKER_FILE" "$@"
+else
+  "$RUNTIME" exec -B "$PARENT_DIR" -B "$PWD" "$SIF" \
+    "$PYTHON_BIN" -m ml_core.train -m "$@" "hydra.launcher.emit_sbatch_to=$MARKER_FILE"
+fi
 
 if [[ ! -s "$MARKER_FILE" ]]; then
   # dry_run=true leaves the marker file empty on purpose.
