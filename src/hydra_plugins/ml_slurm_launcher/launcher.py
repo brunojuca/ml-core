@@ -89,6 +89,13 @@ class MlSlurmLauncher(Launcher):
             val = int(p[field_name])
             if val < 1:
                 raise ValueError(f"hydra.launcher.{field_name} must be >= 1, got {val}.")
+        if p.get("pack_gpus") is not None and int(p["pack_gpus"]) < 1:
+            raise ValueError(f"hydra.launcher.pack_gpus must be >= 1, got {p['pack_gpus']}.")
+        if p.get("pack_parallel") and int(p["tasks_per_node"]) != 1:
+            raise ValueError(
+                "hydra.launcher.pack_parallel=true runs single-GPU jobs side by side; "
+                "it needs tasks_per_node=1 (no DDP)."
+            )
 
         gpus = int(p["gpus_per_node"])
         tasks = int(p["tasks_per_node"])
@@ -166,13 +173,32 @@ class MlSlurmLauncher(Launcher):
         py_cmd = [python_bin, "-m", "ml_core.train", *cfg_args, *clean_overrides]
         py_cmd_str = " ".join(tok if "${SLURM_" in tok else shlex.quote(tok) for tok in py_cmd)
 
+        # Parallel packs: steps share the allocation (--overlap) and each one is pinned to
+        # the GPU the batch script picked for its slot (ML_PACK_GPU).
+        parallel = bool(p.get("pack_parallel", False))
+        srun = "srun --overlap" if parallel else "srun"
+
         if runtime == "native":
-            return f"srun {py_cmd_str}"
+            if parallel:
+                return (
+                    "CUDA_VISIBLE_DEVICES=${ML_PACK_GPU} HIP_VISIBLE_DEVICES=${ML_PACK_GPU} "
+                    f"{srun} {py_cmd_str}"
+                )
+            return f"{srun} {py_cmd_str}"
 
         container = p["container"]
-        exec_parts = ["srun", runtime, "exec"]
+        exec_parts = [srun, runtime, "exec"]
         if gpu_flag := p.get("gpu_flag"):
             exec_parts.append(str(gpu_flag))
+        if parallel:
+            exec_parts.extend(
+                [
+                    "--env",
+                    "CUDA_VISIBLE_DEVICES=${ML_PACK_GPU}",
+                    "--env",
+                    "HIP_VISIBLE_DEVICES=${ML_PACK_GPU}",
+                ]
+            )
         for bind in p.get("binds") or []:
             exec_parts.extend(["-B", shlex.quote(str(bind))])
 
@@ -262,6 +288,23 @@ class MlSlurmLauncher(Launcher):
             "# A failing run must not skip the remaining runs of the pack.",
             "set +e",
             "FAILED=0",
+            *(
+                self._parallel_pack_lines(p, logs_dir)
+                if p.get("pack_parallel")
+                else self._sequential_pack_lines()
+            ),
+            "",
+            'if [[ "$FAILED" -gt 0 ]]; then',
+            '    echo "[ml-slurm] ${FAILED} command(s) failed in this task" >&2',
+            "    exit 1",
+            "fi",
+            "",
+        ]
+        return "\n".join(headers + body)
+
+    @staticmethod
+    def _sequential_pack_lines() -> list[str]:
+        return [
             'for LINE_NUM in $(seq "$START_LINE" "$END_LINE"); do',
             '    CMD=$(sed -n "${LINE_NUM}p" "$COMMANDS_FILE")',
             '    if [[ -z "$CMD" ]]; then',
@@ -279,14 +322,53 @@ class MlSlurmLauncher(Launcher):
             "        FAILED=$((FAILED + 1))",
             "    fi",
             "done",
-            "",
-            'if [[ "$FAILED" -gt 0 ]]; then',
-            '    echo "[ml-slurm] ${FAILED} command(s) failed in this task" >&2',
-            "    exit 1",
-            "fi",
-            "",
         ]
-        return "\n".join(headers + body)
+
+    @staticmethod
+    def _parallel_pack_lines(p: dict[str, Any], logs_dir: Path) -> list[str]:
+        """Start every command of the pack in the background, one GPU per slot, and wait."""
+        if p.get("pack_gpus") is not None:
+            ngpu = [f"NGPU={int(p['pack_gpus'])}"]
+        else:
+            ngpu = [
+                "NGPU=$(nvidia-smi -L 2>/dev/null | grep -c '^GPU' || true)",
+                'if [[ "${NGPU:-0}" -lt 1 ]]; then',
+                "    NGPU=$(ls -d /dev/dri/renderD* 2>/dev/null | wc -l)",
+                "fi",
+                'if [[ "${NGPU:-0}" -lt 1 ]]; then NGPU=1; fi',
+            ]
+        return [
+            *ngpu,
+            f"LOG_DIR={shlex.quote(str(logs_dir))}",
+            'mkdir -p "$LOG_DIR"',
+            "PIDS=()",
+            "SLOTS=()",
+            'for LINE_NUM in $(seq "$START_LINE" "$END_LINE"); do',
+            '    CMD=$(sed -n "${LINE_NUM}p" "$COMMANDS_FILE")',
+            '    if [[ -z "$CMD" ]]; then',
+            "        break",
+            "    fi",
+            "    SLOT=$((LINE_NUM - START_LINE))",
+            "    export ML_PACK_GPU=$((SLOT % NGPU))",
+            '    SLOT_LOG="$LOG_DIR/${SLURM_JOB_NAME:-job}_${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:-0}}'
+            '_${TASK_ID}_slot${SLOT}.log"',
+            '    echo "[ml-slurm] Slot ${SLOT} on GPU ${ML_PACK_GPU} (log: ${SLOT_LOG}): $CMD"',
+            '    eval "$CMD" > "$SLOT_LOG" 2>&1 &',
+            '    PIDS+=("$!")',
+            '    SLOTS+=("$SLOT")',
+            "done",
+            'for i in "${!PIDS[@]}"; do',
+            "    PID=${PIDS[$i]}",
+            '    wait "$PID"',
+            "    STATUS=$?",
+            "    # wait returns early when the requeue trap runs; keep waiting for the child.",
+            '    while kill -0 "$PID" 2>/dev/null; do wait "$PID"; STATUS=$?; done',
+            '    if [[ "$STATUS" -ne 0 ]]; then',
+            '        echo "[ml-slurm] Slot ${SLOTS[$i]} failed with status ${STATUS}" >&2',
+            "        FAILED=$((FAILED + 1))",
+            "    fi",
+            "done",
+        ]
 
     def launch(
         self, job_overrides: Sequence[Sequence[str]], initial_job_idx: int

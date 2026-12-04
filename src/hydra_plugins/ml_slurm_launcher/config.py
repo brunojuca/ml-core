@@ -31,7 +31,13 @@ class MlSlurmLauncherConf:
     nodes: int = 1
     gres: str | None = None  # Override --gpus-per-node when a cluster requires --gres=gpu:...
     tasks_per_node: int = 1
-    pack_size: int = 1  # Sequential sweep jobs per array task
+    pack_size: int = 1  # Sweep jobs per array task (run one after another by default)
+    # Run the jobs of a pack at the same time, one GPU each (slot k -> GPU k % pack_gpus).
+    # For small models, or partitions that allocate whole multi-GPU nodes.
+    pack_parallel: bool = False
+    pack_gpus: int | None = (
+        None  # GPUs to spread a parallel pack over; null = count them on the node
+    )
     requeue_signal: str | None = "B:USR1@120"
     additional_sbatch: list[str] = field(default_factory=list)
 

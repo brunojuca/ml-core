@@ -91,6 +91,30 @@ ml-submit ~/containers/ml-base-cu126.sif \
 
 Remove `hydra.launcher.dry_run=true` once the generated `submit.sbatch` and `commands.sh` look right.
 
+### Packing: several runs per array task
+
+Each sweep job is one line of `commands.sh`; each array task runs `pack_size` of them, and
+`array_parallelism` caps how many array tasks run at once.
+
+- **Sequential (default).** The runs of a pack run one after another on the same GPU. This only
+  reduces the number of jobs in the queue.
+- **Parallel** (`hydra.launcher.pack_parallel=true`). The runs of a pack start together, slot `k`
+  pinned to GPU `k % pack_gpus` (`CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES`), as `srun
+  --overlap` steps. `pack_gpus` defaults to the GPUs found on the node (`nvidia-smi -L`, else
+  `/dev/dri/renderD*`). Each slot writes its own log, `<logs_dir>/<job>_<array id>_<task>_slot<k>.log`.
+  Requires `tasks_per_node=1` (no DDP). Use it when one run is far from filling a GPU, or when
+  the partition hands out whole multi-GPU nodes:
+
+```bash
+# Partition allocates whole 4-GPU nodes and has no GPU GRES: 4 runs per node, one per GPU
+ml-submit ~/containers/ml-base-cu126.sif experiment=my_study 'model=glob(*)' cluster=cluster_a \
+  hydra.launcher.gpus_per_node=0 hydra.launcher.pack_size=4 hydra.launcher.pack_parallel=true
+```
+
+With `gpus_per_node > 0`, request as many GPUs as `pack_size` (and set `pack_gpus` if needed);
+`pack_size` larger than the GPU count puts several runs on one GPU, which multiplies its memory
+use. Size `cpus_per_task` and `mem_gb` for the whole pack.
+
 ### Multi-GPU / Multi-Node DDP
 
 ```bash

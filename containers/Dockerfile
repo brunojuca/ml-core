@@ -30,9 +30,12 @@
 # pinned with UV_VERSION, and build_push.sh tags each image with the ml-core commit and records
 # its digest. /opt/ml/IMAGE_INFO.json inside the image names the commit and lock it was built from.
 #
-# Downloads (about 3 GB of CUDA wheels) go through a BuildKit cache mount, so a failed or repeated
-# build reuses what was already downloaded; the cache is not part of the image. uv waits up to
-# 300 s per read and retries 8 times (UV_HTTP_TIMEOUT, UV_HTTP_RETRIES).
+# Downloads (about 3 GB of CUDA wheels) go through a BuildKit cache mount, so a build that fails
+# halfway reuses what it already downloaded when you run it again. The cache is never part of the
+# image, and a successful build empties it (`uv cache clean`) so it does not fill the build host's
+# disk; pass --build-arg KEEP_UV_CACHE=1 (build_push.sh: KEEP_UV_CACHE=1) to keep it for faster
+# repeated builds, and `docker builder prune` to drop it later. uv waits up to 300 s per read and
+# retries 8 times (UV_HTTP_TIMEOUT, UV_HTTP_RETRIES).
 #
 # The helper scripts (containers/*.sh) are copied to /opt/ml/containers/, so a project can use them
 # without cloning ml-core on the cluster, e.g.
@@ -57,6 +60,7 @@ ARG PYTHON_VERSION=3.12
 ARG TORCH_EXTRA=cu126
 ARG UV_VERSION
 ARG ML_CORE_REVISION
+ARG KEEP_UV_CACHE=0
 
 # Keep uv and Python under world-readable /opt (never /root, which is 0700 under Singularity!).
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -66,8 +70,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_HTTP_RETRIES=8 \
     UV_INSTALL_DIR=/opt/uv \
     UV_PYTHON_INSTALL_DIR=/opt/python \
-    PATH="/opt/ml/bin:/opt/uv:$PATH" \
-    MPLCONFIGDIR=/tmp/matplotlib
+    PATH="/opt/ml/bin:/opt/uv:$PATH"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git openssh-client libglib2.0-0 \
@@ -103,6 +106,7 @@ sys.exit(0 if got == exp else f'torch {torch.__version__} is built for CUDA {got
     && for cli in ml-train ml-eval ml-sync ml-pull; do \
          if [ -x "$PY_BIN_DIR/$cli" ]; then ln -sf "$PY_BIN_DIR/$cli" "/opt/ml/bin/$cli"; fi; \
        done \
+    && if [ "${KEEP_UV_CACHE}" != "1" ]; then uv cache clean; fi \
     && chmod -R a+rX /opt/uv /opt/python /opt/ml
 
 # ------------------------------------------------------------------------------
@@ -118,6 +122,7 @@ ARG PYTHON_VERSION=3.12
 ARG ROCM_VERSION=7.2
 ARG UV_VERSION
 ARG ML_CORE_REVISION
+ARG KEEP_UV_CACHE=0
 
 ENV DEBIAN_FRONTEND=noninteractive \
     UV_LINK_MODE=copy \
@@ -127,7 +132,6 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_INSTALL_DIR=/opt/uv \
     UV_PYTHON_INSTALL_DIR=/opt/python \
     PATH="/opt/ml/bin:/opt/uv:$PATH" \
-    MPLCONFIGDIR=/tmp/matplotlib \
     MIOPEN_USER_DB_PATH=/tmp/miopen-cache \
     MIOPEN_CUSTOM_CACHE_DIR=/tmp/miopen-cache
 
@@ -172,6 +176,7 @@ sys.exit(0 if hip.startswith('${ROCM_VERSION}') else f'torch {torch.__version__}
     && for cli in ml-train ml-eval ml-sync ml-pull; do \
          if [ -x "$PY_BIN_DIR/$cli" ]; then ln -sf "$PY_BIN_DIR/$cli" "/opt/ml/bin/$cli"; fi; \
        done \
+    && if [ "${KEEP_UV_CACHE}" != "1" ]; then uv cache clean; fi \
     && chmod -R a+rX /opt/uv /opt/python /opt/ml
 
 # ------------------------------------------------------------------------------
@@ -191,6 +196,8 @@ CMD ["/opt/ml/bin/python3", "-c", "import torch; print(torch.__version__, 'cuda/
 # ------------------------------------------------------------------------------
 FROM runtime AS dev
 
+ARG KEEP_UV_CACHE=0
+
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     PY_BIN="$(readlink -f /opt/ml/bin/python3)" \
     && PY_BIN_DIR="$(dirname "$PY_BIN")" \
@@ -201,4 +208,5 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     && for cli in jupyter pytest ruff; do \
          if [ -x "$PY_BIN_DIR/$cli" ]; then ln -sf "$PY_BIN_DIR/$cli" "/opt/ml/bin/$cli"; fi; \
        done \
+    && if [ "${KEEP_UV_CACHE}" != "1" ]; then uv cache clean; fi \
     && chmod -R a+rX /opt/ml

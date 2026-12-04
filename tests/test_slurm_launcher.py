@@ -229,3 +229,118 @@ def test_sbatch_requeues_array_task_on_signal(tmp_path):
     proc.wait(timeout=10)
     log = (tmp_path / "scontrol.log").read_text()
     assert log.strip() == "requeue 77_0"
+
+
+def _render_parallel(tmp_path, commands: list[str], pack_gpus=None) -> Path:
+    from hydra_plugins.ml_slurm_launcher.launcher import MlSlurmLauncher
+
+    script = _render_script(tmp_path, commands)
+    launcher = MlSlurmLauncher.__new__(MlSlurmLauncher)
+    launcher.params = {
+        "partition": "p",
+        "nodes": 1,
+        "tasks_per_node": 1,
+        "cpus_per_task": 1,
+        "mem_gb": 1,
+        "time": "00:10:00",
+        "array_parallelism": 1,
+        "gpus_per_node": 0,
+        "requeue_signal": "B:USR1@120",
+        "pack_size": len(commands),
+        "pack_parallel": True,
+        "pack_gpus": pack_gpus,
+        "setup": [],
+    }
+    script.write_text(
+        launcher._render_sbatch(tmp_path / "commands.sh", 1, tmp_path / "logs"),
+        encoding="utf-8",
+    )
+    return script
+
+
+def test_parallel_pack_runs_concurrently_one_gpu_per_slot(tmp_path):
+    import subprocess
+    import time
+
+    out = tmp_path / "out"
+    out.mkdir()
+    # Each command waits for all others to start: only passes if they run at the same time.
+    cmds = [
+        f"touch {out}/start$K; for i in $(seq 50); do [ $(ls {out}/start* | wc -l) -ge 3 ] && break;"
+        f" sleep 0.1; done; [ $(ls {out}/start* | wc -l) -ge 3 ] && echo $ML_PACK_GPU > {out}/gpu$K"
+        for _ in range(3)
+    ]
+    cmds = [c.replace("$K", str(i)) for i, c in enumerate(cmds)]
+    script = _render_parallel(tmp_path, cmds, pack_gpus=2)
+    t0 = time.time()
+    proc = subprocess.run(["bash", str(script)], env=_env(tmp_path), capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert time.time() - t0 < 10
+    gpus = [(out / f"gpu{i}").read_text().strip() for i in range(3)]
+    assert gpus == ["0", "1", "0"]  # slot k -> GPU k % pack_gpus
+    assert len(list((tmp_path / "logs").glob("*_slot*.log"))) == 3
+
+
+def test_parallel_pack_counts_failures(tmp_path):
+    import subprocess
+
+    marker = tmp_path / "ok"
+    script = _render_parallel(tmp_path, ["false", f"touch {marker}"], pack_gpus=1)
+    proc = subprocess.run(["bash", str(script)], env=_env(tmp_path), capture_output=True, text=True)
+    assert proc.returncode == 1
+    assert marker.exists()
+    assert "Slot 0 failed" in proc.stderr
+
+
+def test_parallel_pack_requeues_on_signal(tmp_path):
+    import signal
+    import subprocess
+    import time
+
+    script = _render_parallel(tmp_path, ["sleep 3", "sleep 3"], pack_gpus=2)
+    proc = subprocess.Popen(
+        ["bash", str(script)], env=_env(tmp_path), stdout=subprocess.PIPE, text=True
+    )
+    time.sleep(1.0)
+    proc.send_signal(signal.SIGUSR1)
+    proc.wait(timeout=15)
+    assert (tmp_path / "scontrol.log").read_text().strip() == "requeue 77_0"
+
+
+def test_parallel_pack_command_pins_gpu_and_overlaps(tmp_path):
+    with initialize_config_module(version_base="1.3", config_module="ml_core.conf"):
+        overrides = [
+            o
+            for o in _base_rocm_overrides(tmp_path)
+            if not o.startswith(("hydra.launcher.gpus_per_node", "hydra.launcher.tasks_per_node"))
+        ] + [
+            "hydra.launcher.gpus_per_node=0",
+            "hydra.launcher.tasks_per_node=1",
+            "hydra.launcher.pack_parallel=true",
+        ]
+        cfg = compose(config_name="config", overrides=overrides, return_hydra_config=True)
+        HydraConfig.instance().set_config(cfg)
+        launcher = instantiate(cfg.hydra.launcher)
+        launcher.setup(hydra_context=None, task_function=lambda _: None, config=cfg)
+        res = launcher.launch(job_overrides=[["model=a"], ["model=b"]], initial_job_idx=0)
+        cmds = Path(res[0].return_value["commands"]).read_text(encoding="utf-8")
+        sbatch = Path(res[0].return_value["script"]).read_text(encoding="utf-8")
+    for line in cmds.strip().splitlines():
+        assert line.startswith("srun --overlap singularity exec --rocm")
+        assert "--env CUDA_VISIBLE_DEVICES=${ML_PACK_GPU}" in line
+    assert "NGPU=$(nvidia-smi -L" in sbatch
+    assert "--gpus-per-node" not in sbatch
+
+
+def test_parallel_pack_rejects_ddp(tmp_path):
+    with initialize_config_module(version_base="1.3", config_module="ml_core.conf"):
+        cfg = compose(
+            config_name="config",
+            overrides=[*_base_rocm_overrides(tmp_path), "hydra.launcher.pack_parallel=true"],
+            return_hydra_config=True,
+        )
+        HydraConfig.instance().set_config(cfg)
+        launcher = instantiate(cfg.hydra.launcher)
+        launcher.setup(hydra_context=None, task_function=lambda _: None, config=cfg)
+        with pytest.raises(ValueError, match="pack_parallel"):
+            launcher.launch(job_overrides=[["model=a"]], initial_job_idx=0)

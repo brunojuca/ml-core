@@ -10,6 +10,11 @@
 #   GHCR_OWNER=myuser bash containers/build_push.sh rocm
 #   GHCR_OWNER=myuser TARGET=dev bash containers/build_push.sh cu126
 #   GHCR_OWNER=myuser PUSH=0 bash containers/build_push.sh cu126   # build locally only
+#   GHCR_OWNER=myuser KEEP_UV_CACHE=1 bash containers/build_push.sh cu126   # keep downloaded wheels
+#
+# Disk: a build that fails keeps its downloaded wheels in a BuildKit cache so a re-run resumes;
+# a successful build empties that cache unless KEEP_UV_CACHE=1. Docker still keeps old layers
+# and images; reclaim space with `docker builder prune` (build cache) and `docker image prune`.
 #
 # Each build is tagged twice: an immutable `<backend>-<ml-core version>-g<commit>` tag and the
 # moving `<backend>` tag. Pull the immutable tag (or the printed digest) for runs you report.
@@ -78,6 +83,7 @@ docker build \
   --target "$TARGET" \
   "${BUILD_ARGS[@]}" \
   --build-arg ML_CORE_REVISION="$REVISION" \
+  --build-arg KEEP_UV_CACHE="${KEEP_UV_CACHE:-0}" \
   -t "$IMMUTABLE" \
   -t "$IMAGE" \
   -f "$REPO_ROOT/containers/Dockerfile" \
