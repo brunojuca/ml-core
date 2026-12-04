@@ -18,7 +18,7 @@
 #   bash ../ml-core/containers/setup_project_venv.sh \
 #     ~/containers/ml-base-cu130.sif \
 #     .venv-cluster \
-#     . ../ml-core ../neuraloperator ../torchshearlet
+#     . ../ml-core ../my-other-lib
 
 set -euo pipefail
 

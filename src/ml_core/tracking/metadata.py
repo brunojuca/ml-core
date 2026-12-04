@@ -85,6 +85,30 @@ def _git_info(path: Path) -> dict[str, Any] | None:
     }
 
 
+def _direct_url(dist: importlib_metadata.Distribution) -> dict[str, Any] | None:
+    """Install source from PEP 610 ``direct_url.json`` (``None`` for index installs).
+
+    For a non-editable install from git (``pkg @ git+https://...@<sha>``) this is
+    the only place the commit survives, since the installed copy has no ``.git``.
+    """
+    try:
+        raw = dist.read_text("direct_url.json")
+        data = json.loads(raw) if raw else None
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    out: dict[str, Any] = {"url": data.get("url")}
+    vcs = data.get("vcs_info")
+    if isinstance(vcs, dict):
+        out["vcs"] = vcs.get("vcs")
+        out["commit_id"] = vcs.get("commit_id")
+        out["requested_revision"] = vcs.get("requested_revision")
+    if isinstance(data.get("dir_info"), dict):
+        out["editable"] = bool(data["dir_info"].get("editable", False))
+    return out
+
+
 def package_provenance(name: str) -> tuple[dict[str, Any], str | None]:
     """Version, install location and git state of an importable package.
 
@@ -92,9 +116,10 @@ def package_provenance(name: str) -> tuple[dict[str, Any], str | None]:
     depends on code that the experiment repo's own git SHA does not pin.
     Returns ``(info, git_diff_or_none)``; the diff is only read when dirty.
     """
-    info: dict[str, Any] = {"version": None, "location": None, "git": None}
+    info: dict[str, Any] = {"version": None, "location": None, "git": None, "source": None}
     try:
         info["version"] = importlib_metadata.version(name)
+        info["source"] = _direct_url(importlib_metadata.distribution(name))
     except importlib_metadata.PackageNotFoundError:
         pass
     module = name.replace("-", "_")

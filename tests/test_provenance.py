@@ -41,6 +41,32 @@ def test_package_provenance_records_git_state(tmp_path, monkeypatch):
     assert diff is not None and "X = 2" in diff
 
 
+def test_package_provenance_reads_git_direct_url(tmp_path, monkeypatch):
+    """A non-editable git install has no .git; the commit comes from direct_url.json."""
+    site = tmp_path / "site"
+    (site / "provpkg_git").mkdir(parents=True)
+    (site / "provpkg_git" / "__init__.py").write_text("X = 1\n")
+    dist = site / "provpkg_git-1.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: provpkg-git\nVersion: 1.0\n")
+    sha = "a" * 40
+    (dist / "direct_url.json").write_text(
+        json.dumps(
+            {
+                "url": "ssh://git@github.com/o/provpkg-git.git",
+                "vcs_info": {"vcs": "git", "commit_id": sha, "requested_revision": sha},
+            }
+        )
+    )
+    monkeypatch.syspath_prepend(str(site))
+    info, diff = package_provenance("provpkg_git")
+    assert info["version"] == "1.0"
+    assert info["git"] is None
+    assert info["source"]["commit_id"] == sha
+    assert info["source"]["vcs"] == "git"
+    assert diff is None
+
+
 def test_package_provenance_unknown_package():
     info, diff = package_provenance("surely_not_installed_pkg_xyz")
     assert info["error"] == "not importable"

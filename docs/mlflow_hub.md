@@ -86,7 +86,7 @@ Instead of hardcoding LaTeX/plotting logic inside the training engine, query the
 from ml_core.tracking import load_runs_df
 
 df = load_runs_df(
-    "santos_2026_N128",
+    "my_study",
     filter_string="tags.cluster = 'cluster_a'",
 )
 

@@ -8,7 +8,7 @@ to follow before a number goes into a paper or report.
 | File | Content |
 | --- | --- |
 | `config.yaml` | The fully resolved Hydra config. |
-| `run_metadata.json` | Git commit, branch and dirty flag of the working directory; for each entry of `provenance_packages`, the package version, install path and git commit/branch/dirty; SHA-256 of the manifest CSV; Python, torch, CUDA/HIP versions; container name, path, size and modification time; SHA-256 of the installed-distribution list; Slurm ids; model size; best epoch and fit time. |
+| `run_metadata.json` | Git commit, branch and dirty flag of the working directory; for each entry of `provenance_packages`, the package version, install path, git commit/branch/dirty of an editable clone, and `source` (PEP 610 `direct_url.json`: URL and `commit_id` of a non-editable git install); SHA-256 of the manifest CSV; Python, torch, CUDA/HIP versions; container name, path, size and modification time; SHA-256 of the installed-distribution list; Slurm ids; model size; best epoch and fit time. |
 | `git_diff.patch`, `git_diff_<pkg>.patch` | Uncommitted changes of the project repo and of each dirty package. |
 | `environment.txt` | `name==version` of every installed distribution. |
 | `metrics.csv`, checkpoints | Training history; checkpoints carry the fitted normalizers. |

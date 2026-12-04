@@ -12,7 +12,7 @@ Lean, Hydra-configured PyTorch Lightning platform for reproducible ML across loc
    - **Run outputs** live under `$ML_RUNS_DIR` (never committed).
 2. **One lean platform + thin project repos (zero container sprawl):**
    - `ml-core` provides **one unified `Dockerfile`** producing **3 shared base `.sif` images** (`cu126`, `cu130`, `rocm`) reused across *all* projects.
-   - Project repos (e.g., `ml-sno`) layer a tiny editable `.venv-cluster` on top of the shared `.sif` — editing or `git pull`ing local packages (`ml-sno`, `neuraloperator`, `torchshearlet`) takes effect immediately with **zero container rebuilds**.
+   - Project repos layer a tiny `.venv-cluster` on top of the shared `.sif`: the project is installed editable (a `git pull` takes effect with **zero container rebuilds**) and its other dependencies, ml-core included, at the versions and git commits pinned in the project's `uv.lock`.
 3. **Config-driven everything, zero presentation boilerplate:**
    - Models, datasets, normalizers, losses, optimizers, callbacks, domain cases, and **train vs. eval metrics** are declared in clean Hydra YAML bricks, validated at startup against a strict schema.
    - No hardcoded LaTeX generators or diagnostic PNG spam inside the training engine — query MLflow (`load_runs_df()`) in notebooks to build figures and `df.to_latex()` tables on demand.
@@ -42,6 +42,20 @@ ml-eval "$ML_RUNS_DIR/<experiment>" --test -m configs/metrics/eval.yaml
 ml-sync
 mlflow ui --backend-store-uri "sqlite:///$HOME/.ml-hub/mlflow.db"
 ```
+
+### Use it from a project repo
+
+A project depends on `ml-core` and pins its commit in the project's `uv.lock`:
+
+```toml
+[project]
+dependencies = ["ml-core"]
+
+[tool.uv.sources]
+ml-core = { git = "https://github.com/brunojuca/ml-core.git", branch = "main" }
+```
+
+On a cluster you clone only the project; ml-core and its helper scripts are inside the shared image. See [Environments](docs/environments.md#4-cluster-login-node-setup-one-time-per-cluster).
 
 ---
 

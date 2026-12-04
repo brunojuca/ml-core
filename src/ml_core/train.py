@@ -2,9 +2,9 @@
 
 Usage from any project repo containing ``configs/config.yaml``:
 
-    ml-train experiment=santos_smoke
-    ml-train experiment=santos_N128 model=sno_psi2
-    ml-train -m experiment=santos_N128 model=fno,sno_psi2 cluster=cluster_a
+    ml-train experiment=my_smoke
+    ml-train experiment=my_study model=model_b
+    ml-train -m experiment=my_study model=model_a,model_b cluster=cluster_a
 """
 
 from __future__ import annotations
