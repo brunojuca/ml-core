@@ -65,6 +65,7 @@ case "$BACKEND" in
   rocm)
     BUILD_ARGS=(
       --build-arg BACKEND_FAMILY=rocm
+      --build-arg ROCM_VERSION=7.2  # lowest ROCm minor shipped by the locked torch (2.14)
     )
     ;;
   *)

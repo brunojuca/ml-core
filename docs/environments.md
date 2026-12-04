@@ -45,12 +45,14 @@ GHCR_OWNER=<your-github-user> bash containers/build_push.sh rocm    # AMD ROCm (
 
 How the images stay reproducible:
 
-- **Locked packages.** Everything except the base image's own Python stack is installed from `ml-core`'s `uv.lock` ([locked_requirements.sh](../containers/locked_requirements.sh) exports it; installs use `--no-deps`). CUDA images take torch from the lock (`torch==<v>+cu126`); the ROCm image keeps the base image's ROCm torch and installs every other locked package. Update versions with `uv lock --upgrade`, commit, then rebuild.
+- **Locked packages.** Every Python package is installed from `ml-core`'s `uv.lock` ([locked_requirements.sh](../containers/locked_requirements.sh) exports it; installs use `--no-deps`). CUDA images take torch from the lock (`torch==<v>+cu126`). The ROCm image installs the same torch version as a ROCm wheel (`torch==<v>+rocm7.2`), with the locked list as constraints. Update versions with `uv lock --upgrade`, commit, then rebuild.
 - **Pinned uv.** `UV_VERSION` in the Dockerfile.
 - **Immutable tags.** Each build is tagged `<backend>-<ml-core version>-g<commit>` as well as the moving `<backend>` tag. A dirty tree is refused unless `ALLOW_DIRTY=1`.
 - **Digests.** After a push, `build_push.sh` appends the image digest to `containers/image_digests.tsv`; commit it. `/opt/ml/IMAGE_INFO.json` in the image (commit, backend, lock hash) is copied into each run's `run_metadata.json`.
-- **Base images.** `CUDA_BASE_IMAGE` and `ROCM_BASE_IMAGE` are versioned tags; for full immutability pass them by digest (`nvidia/cuda@sha256:...`).
-- **Torch versions differ by backend.** The ROCm image uses the base image's torch, which can be older than the locked CUDA torch. Compare results across backends with care.
+- **Lowest minor per major.** Each backend uses the oldest minor that the locked torch ships, so images run on the oldest drivers possible: CUDA 12.6 (`cu126`), CUDA 13.0 (`cu130`) and ROCm 7.2 (`rocm`; torch 2.14 ships 7.2 and 7.14). torch 2.14 is the last release with CUDA 12 wheels, so keep `cu126` on torch < 2.15. The build fails if torch's CUDA/HIP version differs from the expected one.
+- **Base images.** `CUDA_BASE_IMAGE` and `ROCM_OS_IMAGE` are versioned tags; for full immutability pass them by digest (`nvidia/cuda@sha256:...`).
+- **Same torch on every backend.** CUDA and ROCm images run the same torch version; kernels still differ, so compare results across backends with care.
+- **ROCm drivers.** The ROCm wheel bundles the ROCm 7.2 user-space libraries; the cluster's amdgpu kernel driver must support ROCm 7.2.
 
 ---
 

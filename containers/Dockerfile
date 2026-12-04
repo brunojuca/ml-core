@@ -38,7 +38,7 @@ ARG ML_CORE_REVISION=unknown
 # torch 2.14 is the last release with CUDA 12 wheels; 2.15 ships only CUDA 13.2+. The cu126
 # extra therefore cannot move past torch 2.14, and the build checks torch.version.cuda.
 ARG CUDA_BASE_IMAGE=nvidia/cuda:12.6.3-runtime-ubuntu22.04
-ARG ROCM_BASE_IMAGE=rocm/pytorch:rocm6.3.3_ubuntu22.04_py3.10_pytorch_release_2.4.0
+ARG ROCM_OS_IMAGE=ubuntu:22.04
 
 # ------------------------------------------------------------------------------
 # Branch 1: NVIDIA CUDA or CPU base (installs PyTorch via uv extra in /opt/python)
@@ -95,25 +95,33 @@ sys.exit(0 if got == exp else f'torch {torch.__version__} is built for CUDA {got
     && chmod -R a+rX /opt/uv /opt/python /opt/ml
 
 # ------------------------------------------------------------------------------
-# Branch 2: AMD ROCm base (reuses ROCm PyTorch + RCCL from official base image)
+# Branch 2: AMD ROCm (PyTorch ROCm wheel, which bundles the ROCm user-space libraries)
 # ------------------------------------------------------------------------------
-FROM ${ROCM_BASE_IMAGE} AS base-rocm
+# ROCm uses the LOWEST ROCm minor that the locked torch ships: torch 2.14 publishes ROCm 7.2
+# and 7.14 wheels, so ROCM_VERSION=7.2. torch is the same version as in the CUDA images (read
+# from uv.lock); everything else is the locked closure. The cluster needs an amdgpu kernel
+# driver that supports ROCm 7.2.
+FROM ${ROCM_OS_IMAGE} AS base-rocm
 
+ARG PYTHON_VERSION=3.12
+ARG ROCM_VERSION=7.2
 ARG UV_VERSION
 ARG ML_CORE_REVISION
 
 ENV DEBIAN_FRONTEND=noninteractive \
     UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
     UV_INSTALL_DIR=/opt/uv \
+    UV_PYTHON_INSTALL_DIR=/opt/python \
     PATH="/opt/ml/bin:/opt/uv:$PATH" \
     MPLCONFIGDIR=/tmp/matplotlib \
     MIOPEN_USER_DB_PATH=/tmp/miopen-cache \
     MIOPEN_CUSTOM_CACHE_DIR=/tmp/miopen-cache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl git libglib2.0-0 \
+        ca-certificates curl git libglib2.0-0 libnuma1 libdrm2 libelf1 \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /opt/uv /opt/ml/bin \
+    && mkdir -p /opt/uv /opt/python /opt/ml/bin \
     && curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
 
 WORKDIR /opt/ml
@@ -121,26 +129,36 @@ COPY pyproject.toml uv.lock README.md /opt/ml/
 COPY containers/locked_requirements.sh /opt/ml/containers/
 COPY src /opt/ml/src
 
-# Install ml-core + its locked pure-Python deps directly into the image's ROCm Python so
-# gfx942/MI300A PyTorch stays untouched (torch, triton and CUDA wheels are skipped) and
-# `uv venv --system-site-packages` sees everything natively. The "cpu" extra is exported
-# only because its torch pulls no CUDA wheels; torch itself is not installed.
-RUN PY_BIN="$(command -v python3)" \
+# 1) Locked closure without torch/triton/CUDA wheels ("cpu" extra: its torch pulls no CUDA
+#    wheels). 2) torch==<locked version>+rocm<ROCM_VERSION> from the PyTorch ROCm index, with
+#    the locked list as constraints, so only pytorch-triton-rocm (pinned exactly by torch) is
+#    resolved. 3) ml-core itself. 4) Check that torch is a ROCm build of the expected version.
+RUN uv python install "${PYTHON_VERSION}" \
+    && PY_BIN="$(uv python find "${PYTHON_VERSION}")" \
     && PY_BIN_DIR="$(dirname "$PY_BIN")" \
     && bash /opt/ml/containers/locked_requirements.sh /opt/ml --extra cpu --skip-torch \
         > /opt/ml/requirements.lock.txt \
     && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps \
         -r /opt/ml/requirements.lock.txt \
+    && TORCH_VERSION="$(bash /opt/ml/containers/locked_requirements.sh /opt/ml --extra cu126 \
+        | sed -n 's/^torch==\([0-9.]*\)+cu126.*/\1/p' | head -1)" \
+    && test -n "$TORCH_VERSION" \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache \
+        --index-url "https://download.pytorch.org/whl/rocm${ROCM_VERSION}" \
+        --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match \
+        -c /opt/ml/requirements.lock.txt "torch==${TORCH_VERSION}+rocm${ROCM_VERSION}" \
     && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps . \
-    && printf '{"ml_core_revision": "%s", "backend": "rocm", "uv_lock_sha256": "%s"}\n' \
-        "${ML_CORE_REVISION}" "$(sha256sum /opt/ml/uv.lock | cut -d' ' -f1)" \
-        > /opt/ml/IMAGE_INFO.json \
+    && "$PY_BIN" -c "import sys, torch; hip = getattr(torch.version, 'hip', None) or ''; \
+sys.exit(0 if hip.startswith('${ROCM_VERSION}') else f'torch {torch.__version__} has HIP {hip!r}, expected ${ROCM_VERSION}')" \
+    && printf '{"ml_core_revision": "%s", "backend": "rocm%s", "torch": "%s", "uv_lock_sha256": "%s"}\n' \
+        "${ML_CORE_REVISION}" "${ROCM_VERSION}" "${TORCH_VERSION}" \
+        "$(sha256sum /opt/ml/uv.lock | cut -d' ' -f1)" > /opt/ml/IMAGE_INFO.json \
     && ln -sf "$PY_BIN" /opt/ml/bin/python3 \
     && ln -sf "$PY_BIN" /opt/ml/bin/python \
     && for cli in ml-train ml-eval ml-sync ml-pull; do \
          if [ -x "$PY_BIN_DIR/$cli" ]; then ln -sf "$PY_BIN_DIR/$cli" "/opt/ml/bin/$cli"; fi; \
        done \
-    && chmod -R a+rX /opt/uv /opt/ml
+    && chmod -R a+rX /opt/uv /opt/python /opt/ml
 
 # ------------------------------------------------------------------------------
 # Selected lean runtime target (shared across all projects!)
