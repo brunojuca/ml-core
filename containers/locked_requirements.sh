@@ -4,7 +4,7 @@
 #
 # Usage: locked_requirements.sh <project_dir> [--extra NAME] [--skip-torch]
 #   --extra NAME   lock extra to export (e.g. cu126, cu130, cpu)
-#   --skip-torch   drop torch, triton and NVIDIA CUDA wheels, for images whose
+#   --skip-torch   drop torch, triton and NVIDIA CUDA wheels (not nvidia-ml-py), for images whose
 #                  PyTorch comes from the base image (ROCm) or a shared .sif
 #
 # Editable path dependencies (`-e ../sibling`) and the project itself are
@@ -36,7 +36,9 @@ fi
   --no-hashes --no-header --no-annotate "${EXTRA_ARGS[@]}" \
   | grep -vE '^\s*(#|$|-e )' \
   | { if [[ "$SKIP_TORCH" == "1" ]]; then
-        grep -viE '^(torch|triton|pytorch-triton[a-z-]*|nvidia-[a-z0-9-]+|cuda-[a-z0-9-]+)==' || true
+        grep -viE '^(torch|triton|pytorch-triton[a-z-]*|cuda-[a-z0-9-]+)==' \
+          | grep -viE '^nvidia-(cublas|cuda|cudnn|cufft|cufile|curand|cusolver|cusparse|cusparselt|nccl|nvjitlink|nvshmem|nvtx)[a-z0-9-]*==' \
+          || true
       else
         cat
       fi; }

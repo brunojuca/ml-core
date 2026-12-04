@@ -54,7 +54,7 @@ configs/
 **Simple rules to keep configs readable:**
 - **`data/*.yaml`, `model/*.yaml`, `metrics/*.yaml`, and domain groups like `case/*.yaml`** are plain dicts scoped to their own folder name — **never put `# @package _global_` in them**.
 - Only **`experiment/*.yaml`** and **`cluster/*.yaml`** use `# @package _global_`, because a study preset or cluster profile intentionally overrides multiple top-level sections at once.
-- From the CLI, swap any brick by folder name (`model=sno_psi2`, `case=multi_angle_shocks`, `cluster=cluster_a`) or tweak any nested field (`optimizer.lr=5e-4`). Add `-m` to sweep (`-m model=fno,sno_psi2 'case=glob(*)'`).
+- From the CLI, swap any brick by folder name (`model=model_b`, `case=case_1`, `cluster=cluster_a`) or tweak any nested field (`optimizer.lr=5e-4`). Add `-m` to sweep (`-m model=model_a,model_b 'case=glob(*)'`).
 
 ---
 

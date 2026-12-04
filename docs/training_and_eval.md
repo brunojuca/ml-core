@@ -41,16 +41,16 @@ grad_rel_l2:
 
 ```bash
 # Quick local run
-ml-train experiment=santos_smoke
+ml-train experiment=my_smoke
 
 # Override any Hydra config brick or value
-ml-train experiment=santos_50ep model=sno_psi2 case=multi_angle_shocks
+ml-train experiment=my_study model=model_b case=case_1
 
 # Local multirun sweep across models and cases
-ml-train -m experiment=santos_50ep model=fno,sno_psi2,sno_psi case=anisotropic_ridge_advect,multi_angle_shocks
+ml-train -m experiment=my_study model=model_a,model_b case=case_1,case_2
 
 # 1-batch sanity check
-ml-train experiment=santos_N128 trainer.fast_dev_run=true
+ml-train experiment=my_study trainer.fast_dev_run=true
 ```
 
 - `ModelCheckpoint` saves both `best.ckpt` and `last.ckpt` by default (`trainer.save_last=true`).
@@ -62,7 +62,7 @@ ml-train experiment=santos_N128 trainer.fast_dev_run=true
 
 `hydra/launcher=ml_slurm` generates a Slurm array script wrapping `srun singularity exec [--nv|--rocm] ... python3 -m ml_core.train ...` without pickling Python callables across host/container boundaries.
 
-Because cluster login nodes typically do not have your Python stack installed on the host OS (it lives inside `<base>.sif` + `.venv-cluster`, while `sbatch` lives on the host), use [`containers/submit_slurm.sh`](../containers/submit_slurm.sh): it runs Hydra validation + script generation inside `<base>.sif` and invokes host `sbatch` automatically.
+Because cluster login nodes typically do not have your Python stack installed on the host OS (it lives inside `<base>.sif` + `.venv-cluster`, while `sbatch` lives on the host), use [`containers/submit_slurm.sh`](../containers/submit_slurm.sh) (installed as `ml-submit`, see [environments.md](environments.md#step-a-pull-the-shared-base-sif)): it runs Hydra validation + script generation inside `<base>.sif` and invokes host `sbatch` automatically.
 
 ### Pre-Flight Safety Guards (Fail Fast Before `sbatch`)
 
@@ -79,9 +79,9 @@ Before submitting, the launcher validates:
 Assuming you created a gitignored profile `configs/cluster/cluster_a.yaml` (inheriting `/cluster/slurm_nvidia` or `/cluster/slurm_rocm`):
 
 ```bash
-bash ../ml-core/containers/submit_slurm.sh ~/containers/ml-base-cu130.sif \
-  experiment=santos_N128 \
-  model=fno,sno_psi2,sno_psi \
+ml-submit ~/containers/ml-base-cu126.sif \
+  experiment=my_study \
+  model=model_a,model_b,model_c \
   'case=glob(*)' \
   cluster=cluster_a \
   hydra.launcher.pack_size=3 \
@@ -94,7 +94,7 @@ Remove `hydra.launcher.dry_run=true` once the generated `submit.sbatch` and `com
 ### Multi-GPU / Multi-Node DDP
 
 ```bash
-bash ../ml-core/containers/submit_slurm.sh ~/containers/ml-base-cu130.sif \
+ml-submit ~/containers/ml-base-cu126.sif \
   experiment=my_3d_study folds="[0],[1],[2],[3],[4]" \
   run_suffix=ddp01 cluster=cluster_a \
   hydra.launcher.gpus_per_node=4 hydra.launcher.tasks_per_node=4 \

@@ -18,12 +18,12 @@ Do **not** build a separate 8 GB container for every research repo. Instead:
 
 1. Build **one shared base image per hardware backend** from `ml-core`'s single unified [Dockerfile](../containers/Dockerfile) (`cu126`, `cu130`, `rocm`) and push to private **GHCR**.
 2. Pull the matching `.sif` once onto each cluster (`~/containers/ml-base-<backend>.sif`).
-3. Inside each project repo on the cluster, run [setup_project_venv.sh](../containers/setup_project_venv.sh) once to create a lightweight **layered editable venv** (`.venv-cluster`) on top of the shared `.sif`.
+3. Inside each project repo on the cluster, run [cluster_setup.sh](../containers/cluster_setup.sh) once to create a lightweight **layered venv** (`.venv-cluster`) on top of the shared `.sif`.
 
 ### Why This Solves Both Container Sprawl and Local Iteration
 - PyTorch, CUDA/ROCm, Lightning, Hydra, and MLflow live inside the read-only base `.sif` under `/opt` (world-readable for non-root Singularity users, rebuilt only when upgrading PyTorch/CUDA/ROCm).
-- `setup_project_venv.sh` installs your project's pure-Python dependencies (e.g., `tensorly`, `h5py`) into `.venv-cluster` at the exact versions in the project's `uv.lock` (`--no-deps`), skipping `torch`/`triton`/CUDA wheels so the `.sif`'s CUDA/ROCm PyTorch is never touched. Without a `uv.lock` (or with `LOCKED=0`) it falls back to resolving from `pyproject.toml` and warns that versions are not pinned.
-- Your project repos (`ml-sno`, `ml-core`, `neuraloperator`, `torchshearlet`) are installed as **editable (`-e`)** packages inside `.venv-cluster` — whenever you edit or `git pull` any of them on the cluster, **Python picks up your changes immediately with zero container rebuilds**.
+- `cluster_setup.sh` installs your project's pure-Python dependencies (e.g., `tensorly`, `h5py`) into `.venv-cluster` at the exact versions in the project's `uv.lock` (`--no-deps`), skipping `torch`/`triton`/CUDA wheels so the `.sif`'s CUDA/ROCm PyTorch is never touched. A project must have a committed `uv.lock`.
+- The project itself is installed **editable (`-e`)** inside `.venv-cluster`, so a `git pull` of the project takes effect with **zero container rebuilds**. Its git dependencies (ml-core, your own libraries) come at the commits pinned in its `uv.lock`; re-run the setup after the lock changes.
 
 ---
 
@@ -58,40 +58,94 @@ How the images stay reproducible:
 
 ## 4. Cluster Login-Node Setup (One-Time per Cluster)
 
+The cluster needs only the project repo and one `.sif`. ml-core does not
+have to be cloned there: it is inside the image, and the project's `uv.lock` pins the exact
+ml-core commit (and any other git dependency) that the project was tested with.
+
 ### Step A: Pull the shared base `.sif`
 
 ```bash
 # Authenticate once for private GHCR images
 singularity registry login --username "<your-github-user>" docker://ghcr.io
 
-# Pull the backend matching this cluster's GPUs (cu126, cu130, or rocm)
-GHCR_OWNER=<your-github-user> bash ../ml-core/containers/pull_sif.sh cu130 ~/containers/ml-base-cu130.sif
-
-# For reported runs, pull the immutable tag (or digest) instead of the moving one
-GHCR_OWNER=<your-github-user> bash ../ml-core/containers/pull_sif.sh cu130-0.1.0-g<commit> ~/containers/ml-base-cu130-g<commit>.sif
+# Pull the backend matching this cluster's driver (cu126, cu130, or rocm).
+# Prefer the immutable tag that build_push.sh printed (or a digest from image_digests.tsv):
+singularity pull ~/containers/ml-base-cu126.sif docker://ghcr.io/<owner>/ml-base:cu126-0.1.0-g<commit>
 ```
 
-### Standalone Package Usage (Git / PyPI) vs. Local Co-Development
+`containers/pull_sif.sh` does the same from an ml-core checkout. Pick the CUDA major the
+driver supports: a driver that reports CUDA 12.x needs `cu126`; `cu130` needs a CUDA 13 driver.
 
-**You do NOT need a local `../ml-core` checkout to use or reproduce a downstream project (like `ml-sno`).**
-
-- **Standalone / Reproducible mode (recommended once `ml-core` is stable or on PyPI):**
-  - **Locally:** Depend on `ml-core` via PyPI (`dependencies = ["ml-core>=0.1.0,<0.2.0"]`) or a pinned Git tag (`ml-core = { git = "https://github.com/<owner>/ml-core.git", tag = "v0.1.0" }`). Anyone cloning your project just runs `uv sync` — no `../ml-core` folder needed.
-  - **On HPC:** `ml-core` is **already installed inside `ml-base-<backend>.sif`**. When creating `.venv-cluster`, you only pass `.` (plus any external research libraries you are actively editing).
-- **Co-development mode (while actively modifying `ml-core` or sibling research libraries):**
-  - Point `ml-sno/pyproject.toml` at `ml-core = { path = "../ml-core", editable = true }` and include `../ml-core ../neuraloperator ../torchshearlet` in `setup_project_venv.sh`.
-
-### Step B: Create the project's layered editable venv
-
-From your project repo root (e.g., `ml-sno/` on the login node, which has internet access):
+The image carries the helper scripts in `/opt/ml/containers/` (images built from this
+version on), so you can copy one out without cloning ml-core:
 
 ```bash
-# Co-developing sibling repos (ml-core / neuraloperator / torchshearlet):
-bash ../ml-core/containers/setup_project_venv.sh \
-  ~/containers/ml-base-cu130.sif \
-  .venv-cluster \
-  . ../ml-core ../neuraloperator ../torchshearlet
+singularity exec ~/containers/ml-base-cu126.sif cat /opt/ml/containers/submit_slurm.sh > ~/bin/ml-submit
+chmod +x ~/bin/ml-submit
 ```
+
+### How a project pins ml-core and its other git dependencies
+
+A project lists ml-core (and any of your own libraries) as git sources and commits the lock:
+
+```toml
+[tool.uv.sources]
+ml-core = { git = "https://github.com/<owner>/ml-core.git", branch = "main" }
+my-private-lib = { git = "ssh://git@github.com/<owner>/my-private-lib.git", branch = "main" }
+```
+
+`uv lock` records the commit of each, so anyone who clones the project and runs `uv sync`
+gets the same code; `uv lock --upgrade-package ml-core` moves a pin forward. To work on
+ml-core and the project together, install your local clone over the locked one:
+
+```bash
+uv sync --extra cpu --extra dev
+uv pip install --no-deps -e ../ml-core
+export UV_NO_SYNC=1    # otherwise the next `uv run` reinstalls the locked commit
+```
+
+### Step B: Create the project's layered venv
+
+[`containers/cluster_setup.sh`](../containers/cluster_setup.sh) does the whole project setup
+from the project's root:
+
+```bash
+cluster_setup.sh ~/containers/ml-base-cu126.sif --cluster cluster_a
+```
+
+1. Exports the project's `uv.lock` without torch, triton and CUDA/ROCm wheels.
+2. Fetches each git dependency (ml-core, your own libraries) at its locked commit into
+   `.deps/`, with the login node's git, so private repos use your ssh key.
+3. Creates `.venv-cluster` on top of the image (`--system-site-packages`, so the image's GPU
+   PyTorch is used), installs the locked packages with `--no-deps` and the project editable.
+4. Installs `~/bin/ml-submit` (from the locked ml-core), creates `.env` from `.env.example`,
+   sets `ML_PYTHON_BIN` there, and with `--cluster NAME` writes `configs/cluster/NAME.yaml` from
+   the project's `configs/cluster/example.yaml.template` with the image path filled in.
+5. Imports every git or editable package inside the image and prints its commit.
+
+Re-run it after a `git pull` that changes `uv.lock`. `--help` lists all options.
+Without a project wrapper (below), take the script from an ml-core checkout or from the image:
+`singularity exec <sif> cat /opt/ml/containers/cluster_setup.sh > cluster_setup.sh`.
+
+**Calling it from a project.** The script should come from the ml-core commit the project
+pins, so a project keeps a short wrapper, `scripts/cluster_setup.sh`, that reads that commit
+from `uv.lock`, fetches ml-core into `.deps/ml-core` and runs the script from there (with
+`--dev`, it uses `../ml-core` instead). Any project can copy the wrapper from a project that
+already has one; the only assumption is a git source for ml-core in `uv.lock`.
+
+**Dev mode.** `--dev` installs local clones editable instead of the locked commits, for
+debugging on a GPU before pushing. Such runs record each clone's commit and diff
+(`provenance_packages`) but are not reproducible from the lock. Without arguments it uses
+`../ml-core` plus the repos listed by the project:
+
+```toml
+# project pyproject.toml
+[tool.ml-core.cluster-setup]
+dev-repos = ["../my-lib", "../my-other-lib"]   # paths relative to the project root
+extra = "cu126"                                # lock extra to export (optional)
+```
+
+`.venv-cluster/SETUP_MODE` says `locked` or `dev`.
 
 ### Step C: Create a private cluster profile (`configs/cluster/<name>.yaml`, gitignored) + `.env`
 
@@ -112,8 +166,8 @@ hydra:
   launcher:
     partition: <private-partition>
     account: <private-account>
-    container: /scratch/user/containers/ml-base-cu130.sif
-    python_bin: /scratch/user/reps/ml-sno/.venv-cluster/bin/python3
+    container: /scratch/user/containers/ml-base-cu126.sif
+    python_bin: /scratch/user/reps/my-project/.venv-cluster/bin/python3
     binds:
       - /scratch/user:/scratch/user
       - /data/shared:/data/shared:ro
@@ -125,7 +179,7 @@ hydra:
     array_parallelism: 4
 ```
 
-> **Tip on `binds`:** Include your `/scratch` or `/work` workspace parent directory in `binds` whenever your repos or datasets sit outside `$HOME`, so Singularity on compute nodes can resolve editable sibling repos (`../neuraloperator`, `../torchshearlet`) and `$ML_DATA_ROOT`.
+> **Tip on `binds`:** Include your `/scratch` or `/work` workspace parent directory in `binds` whenever your repos or datasets sit outside `$HOME`, so Singularity on compute nodes can resolve the project's venv, any editable sibling clones and `$ML_DATA_ROOT`.
 
 And set paths in `.env` (gitignored):
 
@@ -139,12 +193,12 @@ ML_RUNS_DIR=/scratch/$USER/runs
 ```bash
 # 1. Quick GPU visibility check on a compute node (NVIDIA --nv or AMD --rocm)
 srun --partition=<part> --gres=gpu:1 --time=00:05:00 \
-  singularity exec --nv ~/containers/ml-base-cu130.sif \
+  singularity exec --nv ~/containers/ml-base-cu126.sif \
   "$PWD/.venv-cluster/bin/python3" -c "import torch, ml_core; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 
 # 2. Dry-run & submit Slurm sweeps from the login node (zero host Python needed!)
-bash ../ml-core/containers/submit_slurm.sh ~/containers/ml-base-cu130.sif \
-  experiment=santos_N128 model=fno,sno_psi2,sno_psi 'case=glob(*)' \
+ml-submit ~/containers/ml-base-cu126.sif \
+  experiment=my_experiment 'model=glob(*)' \
   cluster=cluster_a hydra.launcher.dry_run=true
 ```
 

@@ -27,5 +27,15 @@ echo "SSH tunnel from your workstation:"
 echo "  ssh -N -L ${PORT}:$(hostname):${PORT} ${USER}@${SLURM_SUBMIT_HOST:-<login-host>}"
 echo "Then open the token URL printed below."
 
-"$RUNTIME" exec $GPU_FLAG ${SINGULARITY_BINDS:-} --env PYTHONPATH="$PWD" "$CONTAINER" \
-  /opt/ml/bin/jupyter lab --no-browser --ip=0.0.0.0 --port="$PORT"
+# Use the project's layered venv (cluster_setup.sh) when there is one; it inherits JupyterLab
+# from a dev image through --system-site-packages.
+if [[ -n "${ML_PYTHON_BIN:-}" ]]; then
+  PYTHON_BIN="$ML_PYTHON_BIN"
+elif [[ -x "$PWD/.venv-cluster/bin/python3" ]]; then
+  PYTHON_BIN="$PWD/.venv-cluster/bin/python3"
+else
+  PYTHON_BIN="/opt/ml/bin/python3"
+fi
+
+"$RUNTIME" exec $GPU_FLAG -B "$PWD" ${SINGULARITY_BINDS:-} --env PYTHONPATH="$PWD" "$CONTAINER" \
+  "$PYTHON_BIN" -m jupyterlab --no-browser --ip=0.0.0.0 --port="$PORT"

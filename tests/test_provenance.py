@@ -41,6 +41,32 @@ def test_package_provenance_records_git_state(tmp_path, monkeypatch):
     assert diff is not None and "X = 2" in diff
 
 
+def test_package_provenance_reads_git_direct_url(tmp_path, monkeypatch):
+    """A non-editable git install has no .git; the commit comes from direct_url.json."""
+    site = tmp_path / "site"
+    (site / "provpkg_git").mkdir(parents=True)
+    (site / "provpkg_git" / "__init__.py").write_text("X = 1\n")
+    dist = site / "provpkg_git-1.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: provpkg-git\nVersion: 1.0\n")
+    sha = "a" * 40
+    (dist / "direct_url.json").write_text(
+        json.dumps(
+            {
+                "url": "ssh://git@github.com/o/provpkg-git.git",
+                "vcs_info": {"vcs": "git", "commit_id": sha, "requested_revision": sha},
+            }
+        )
+    )
+    monkeypatch.syspath_prepend(str(site))
+    info, diff = package_provenance("provpkg_git")
+    assert info["version"] == "1.0"
+    assert info["git"] is None
+    assert info["source"]["commit_id"] == sha
+    assert info["source"]["vcs"] == "git"
+    assert diff is None
+
+
 def test_package_provenance_unknown_package():
     info, diff = package_provenance("surely_not_installed_pkg_xyz")
     assert info["error"] == "not importable"
@@ -113,5 +139,8 @@ def test_locked_requirements_script_skips_torch():
     assert out.returncode == 0, out.stderr
     names = [line.split("==")[0].lower() for line in out.stdout.splitlines()]
     assert "lightning" in names and "hydra-core" in names
-    assert not any(n in ("torch", "triton") or n.startswith("nvidia-") for n in names)
+    assert not any(n in ("torch", "triton") or n.startswith("cuda-") for n in names)
+    # CUDA runtime wheels go (the image provides them); the NVML bindings stay.
+    assert not any(n.startswith("nvidia-") and n != "nvidia-ml-py" for n in names)
+    assert "nvidia-ml-py" in names
     assert all("==" in line for line in out.stdout.splitlines())

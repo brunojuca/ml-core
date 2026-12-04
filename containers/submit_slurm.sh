@@ -9,14 +9,17 @@
 #
 # Usage (from your project repo root on a cluster login node):
 #   # Dry-run first (generates submit.sbatch & commands.sh without calling sbatch):
-#   bash ../ml-core/containers/submit_slurm.sh ~/containers/ml-base-cu130.sif \
-#     experiment=santos_N128 model=fno,sno_psi2,sno_psi 'case=glob(*)' \
+#   bash submit_slurm.sh ~/containers/ml-base-cu126.sif \
+#     experiment=my_study model=model_a,model_b 'case=glob(*)' \
 #     cluster=cluster_a hydra.launcher.dry_run=true
 #
 #   # Submit to Slurm (remove dry_run=true):
-#   bash ../ml-core/containers/submit_slurm.sh ~/containers/ml-base-cu130.sif \
-#     experiment=santos_N128 model=fno,sno_psi2,sno_psi 'case=glob(*)' \
+#   bash submit_slurm.sh ~/containers/ml-base-cu126.sif \
+#     experiment=my_study model=model_a,model_b 'case=glob(*)' \
 #     cluster=cluster_a
+#
+# Without an ml-core checkout, copy it out of the image once and call it `ml-submit`:
+#   singularity exec <base.sif> cat /opt/ml/containers/submit_slurm.sh > ~/bin/ml-submit
 
 set -euo pipefail
 

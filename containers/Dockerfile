@@ -2,7 +2,7 @@
 # Single multi-stage Dockerfile for ALL hardware backends (NVIDIA CUDA 12/13, AMD ROCm, CPU).
 #
 # Build ONE shared base image per hardware backend, push to private GHCR, pull as .sif on clusters,
-# and layer thin editable project venvs (`setup_project_venv.sh`) on top — never build per-project
+# and layer thin editable project venvs (`cluster_setup.sh`) on top — never build per-project
 # containers for pure-Python research repos!
 #
 # Examples:
@@ -29,6 +29,10 @@
 # (exported with containers/locked_requirements.sh and installed with --no-deps), uv itself is
 # pinned with UV_VERSION, and build_push.sh tags each image with the ml-core commit and records
 # its digest. /opt/ml/IMAGE_INFO.json inside the image names the commit and lock it was built from.
+#
+# The helper scripts (containers/*.sh) are copied to /opt/ml/containers/, so a project can use them
+# without cloning ml-core on the cluster, e.g.
+#   singularity exec ml-base.sif cat /opt/ml/containers/submit_slurm.sh > ~/bin/ml-submit
 
 ARG BACKEND_FAMILY=cuda
 ARG UV_VERSION=0.11.32
@@ -60,14 +64,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MPLCONFIGDIR=/tmp/matplotlib
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl git libglib2.0-0 \
+        ca-certificates curl git openssh-client libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /opt/uv /opt/python /opt/ml/bin \
     && curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
 
 WORKDIR /opt/ml
 COPY pyproject.toml uv.lock README.md /opt/ml/
-COPY containers/locked_requirements.sh /opt/ml/containers/
+COPY containers/*.sh /opt/ml/containers/
 COPY src /opt/ml/src
 
 # Install directly into /opt/python's site-packages so layered project venvs
@@ -119,14 +123,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MIOPEN_CUSTOM_CACHE_DIR=/tmp/miopen-cache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl git libglib2.0-0 libnuma1 libdrm2 libelf1 \
+        ca-certificates curl git openssh-client libglib2.0-0 libnuma1 libdrm2 libelf1 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /opt/uv /opt/python /opt/ml/bin \
     && curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
 
 WORKDIR /opt/ml
 COPY pyproject.toml uv.lock README.md /opt/ml/
-COPY containers/locked_requirements.sh /opt/ml/containers/
+COPY containers/*.sh /opt/ml/containers/
 COPY src /opt/ml/src
 
 # 1) Locked closure without torch/triton/CUDA wheels ("cpu" extra: its torch pulls no CUDA
