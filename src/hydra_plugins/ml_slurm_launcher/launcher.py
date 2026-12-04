@@ -20,14 +20,17 @@ log = logging.getLogger(__name__)
 
 
 def _filter_launcher_overrides(overrides: Sequence[str]) -> list[str]:
-    """Strip launcher-only overrides so compute-node jobs execute locally via basic launcher."""
-    filtered = [
+    """Strip launcher-only overrides from a compute-node job.
+
+    The job runs without ``-m``, so Hydra never instantiates a launcher there. Do not force
+    ``hydra/launcher=basic``: a cluster profile (``cluster=...``) selects ``ml_slurm`` in its
+    defaults and sets ``hydra.launcher.*`` keys, which ``BasicLauncherConf`` rejects.
+    """
+    return [
         ov
         for ov in overrides
         if not ov.startswith(("hydra/launcher=", "hydra.launcher.", "+hydra.launcher."))
     ]
-    filtered.append("hydra/launcher=basic")
-    return filtered
 
 
 def _signal_name(spec: str) -> str:
