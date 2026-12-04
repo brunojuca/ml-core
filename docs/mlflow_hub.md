@@ -70,6 +70,8 @@ ml-pull cluster_a --include-ckpts  # include checkpoints when needed locally
 ml-sync "$ML_RUNS_DIR"             # sync local workstation runs
 ```
 
+Re-running `ml-pull` is safe and cheap: rsync copies only what changed and `ml-sync` updates the existing MLflow runs. After `ml-submit --eval` on the cluster (see [training_and_eval.md §5](training_and_eval.md#5-post-training-evaluation-ml-eval)), the next `ml-pull` adds `eval/<split>/<metric>` and the `eval.*` tags to each run. Baseline runs (`kind: baseline`) appear as ordinary runs in the same experiment, so they can be compared with the models directly.
+
 Open MLflow UI locally (zero HPC GPUs wasted):
 
 ```bash

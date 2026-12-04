@@ -11,11 +11,17 @@ Single-split run (``data.k_folds: null``):
         metrics.csv               Lightning CSVLogger output (preserved across auto-resumes)
         system_metrics.csv        rank-0 GPU/VRAM/CPU/RAM samples
         eval_metrics.json         post-hoc split metrics written by ml-eval
+        eval_info.json            what the last ml-eval computed, with which code (provenance)
         per_sample_<split>.csv    per-sample predictions/errors from ml-eval
+
+Baseline run (``kind: baseline`` in config.yaml): config.yaml, run_metadata.json and
+eval_metrics.json written by a training-free baseline. ml-eval skips it; ml-sync ingests it
+like any other run, so the baseline sits next to the models in MLflow.
 
 K-fold CV run (``data.k_folds: K``):
     <run_dir>/
         config.yaml
+        eval_info.json
         fold_<k>/                 run_metadata.json, git_diff.patch, best.ckpt, last.ckpt,
                                   metrics.csv, system_metrics.csv, eval_metrics.json,
                                   per_sample_<split>.csv
@@ -108,6 +114,10 @@ class RunPaths:
 
     def eval_metrics(self, fold: int | None = None) -> Path:
         return self.unit_dir(fold) / "eval_metrics.json"
+
+    @property
+    def eval_info(self) -> Path:
+        return self.root / "eval_info.json"
 
     def per_sample(self, split: str, fold: int | None = None) -> Path:
         return self.unit_dir(fold) / f"per_sample_{split}.csv"
