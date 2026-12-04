@@ -18,9 +18,10 @@ to follow before a number goes into a paper or report.
 - **Sample files.** Only the manifest CSV is hashed. If the files it points to
   are regenerated, the hash does not change. Store a hash per file in the
   manifest (or a dataset version column) when data can be regenerated.
-- **Container contents.** The image is identified by path, size and mtime, not
-  by digest. Keep the image digest (or a versioned tag) in your notes and do
-  not overwrite images in place.
+- **Container digest.** A `.sif` is identified by path, size and mtime, plus
+  the build info baked into images from this repo (ml-core commit, backend,
+  `uv.lock` hash). The registry digest is in `containers/image_digests.tsv`,
+  not in the run; pull `.sif` files from immutable tags so the two match.
 - **Hardware nondeterminism.** GPU kernels are not bitwise reproducible unless
   `trainer.deterministic: true`; even then results can differ across GPU
   models and library versions.
@@ -31,9 +32,10 @@ to follow before a number goes into a paper or report.
    and of every editable package; list those packages in
    `provenance_packages` so their commits are recorded. A dirty run is for
    debugging only.
-2. **Pin the environment.** Build images from pinned versions and do not
-   rebuild a tag in place. `environment.txt` lets you check two runs used the
-   same packages.
+2. **Pin the environment.** Images install from `uv.lock` and get an
+   immutable `<backend>-<version>-g<commit>` tag; project venvs install from
+   the project's `uv.lock`. Never rebuild a tag in place. `environment.txt`
+   lets you check two runs used the same packages.
 3. **Fix the protocol before looking at the test split.** Choose metrics,
    splits, normalization, early stopping and the checkpoint rule on
    train/val, then evaluate on test once per final configuration.

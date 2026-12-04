@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata as importlib_metadata
 import importlib.util
+import json
 import os
 import platform
 import socket
@@ -134,6 +135,13 @@ def _container_info() -> dict[str, Any] | None:
     if not name and not path:
         return None
     info: dict[str, Any] = {"name": name, "path": path}
+    # Written at build time by containers/Dockerfile (ml-core commit, backend, uv.lock hash).
+    image_info = Path(os.environ.get("ML_IMAGE_INFO", "/opt/ml/IMAGE_INFO.json"))
+    if image_info.is_file():
+        try:
+            info["build"] = json.loads(image_info.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            info["build"] = None
     if path and Path(path).is_file():
         st = Path(path).stat()
         info["size_bytes"] = st.st_size
