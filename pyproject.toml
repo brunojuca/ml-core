@@ -28,6 +28,8 @@ dependencies = [
 [project.optional-dependencies]
 # Mutually exclusive PyTorch backend extras for uv / Docker builds.
 # (AMD ROCm uses the official rocm/pytorch base image in containers/Dockerfile.)
+# CUDA extras use the lowest minor per CUDA major that the locked torch ships (12.6, 13.0).
+# torch 2.14 is the last release with CUDA 12 wheels: keep cu126 on torch < 2.15 when re-locking.
 cpu = ["torch>=2.4.0"]
 cu126 = ["torch>=2.4.0", "nvidia-ml-py>=12.0.0"]
 cu130 = ["torch>=2.4.0", "nvidia-ml-py>=12.0.0"]

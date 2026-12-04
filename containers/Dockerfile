@@ -33,6 +33,10 @@
 ARG BACKEND_FAMILY=cuda
 ARG UV_VERSION=0.11.32
 ARG ML_CORE_REVISION=unknown
+# CUDA backends use the LOWEST minor that the locked torch ships for each major, so the images
+# run on the oldest drivers possible: cu126 (CUDA 12.6) and cu130 (CUDA 13.0) for torch 2.14.
+# torch 2.14 is the last release with CUDA 12 wheels; 2.15 ships only CUDA 13.2+. The cu126
+# extra therefore cannot move past torch 2.14, and the build checks torch.version.cuda.
 ARG CUDA_BASE_IMAGE=nvidia/cuda:12.6.3-runtime-ubuntu22.04
 ARG ROCM_BASE_IMAGE=rocm/pytorch:rocm6.3.3_ubuntu22.04_py3.10_pytorch_release_2.4.0
 
@@ -77,6 +81,9 @@ RUN uv python install "${PYTHON_VERSION}" \
         --extra-index-url "https://download.pytorch.org/whl/${TORCH_EXTRA}" \
         --index-strategy unsafe-best-match -r /opt/ml/requirements.lock.txt \
     && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps . \
+    && "$PY_BIN" -c "import sys, torch; want = '${TORCH_EXTRA}'; got = torch.version.cuda or 'cpu'; \
+exp = 'cpu' if want == 'cpu' else want[2:-1] + '.' + want[-1]; \
+sys.exit(0 if got == exp else f'torch {torch.__version__} is built for CUDA {got}, expected {exp}')" \
     && printf '{"ml_core_revision": "%s", "backend": "%s", "uv_lock_sha256": "%s"}\n' \
         "${ML_CORE_REVISION}" "${TORCH_EXTRA}" "$(sha256sum /opt/ml/uv.lock | cut -d' ' -f1)" \
         > /opt/ml/IMAGE_INFO.json \
