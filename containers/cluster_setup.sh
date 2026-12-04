@@ -196,10 +196,13 @@ step "Creating $VENV"
 in_sif /opt/uv/uv venv -q --clear --system-site-packages --python /opt/ml/bin/python3 "$VENV"
 cp "$TMP/reqs.txt" "$VENV/requirements.lock.txt"
 
+# The image sets UV_COMPILE_BYTECODE=1 for its own build. On a shared cluster filesystem,
+# precompiling ~170 packages can exceed uv's 60 s per-file timeout; Python compiles each module
+# on first import instead.
 step "Installing $(wc -l < "$VENV/requirements.lock.txt") pinned packages (--no-deps)"
-in_sif env VIRTUAL_ENV="$VENV" /opt/uv/uv pip install -q --no-deps -r "$VENV/requirements.lock.txt"
+in_sif env VIRTUAL_ENV="$VENV" UV_COMPILE_BYTECODE=0 /opt/uv/uv pip install -q --no-deps -r "$VENV/requirements.lock.txt"
 step "Installing the project editable${EDITABLE:+ and the local clones}"
-in_sif env VIRTUAL_ENV="$VENV" /opt/uv/uv pip install -q --no-deps --reinstall \
+in_sif env VIRTUAL_ENV="$VENV" UV_COMPILE_BYTECODE=0 /opt/uv/uv pip install -q --no-deps --reinstall \
   "${EDITABLE[@]}" -e "$PROJECT"
 echo "$MODE" > "$VENV/SETUP_MODE"
 
