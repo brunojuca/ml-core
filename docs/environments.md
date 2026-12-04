@@ -153,16 +153,17 @@ extra = "cu126"                                # lock extra to export (optional)
 
 `.venv-cluster/SETUP_MODE` says `locked` or `dev`.
 
-### Step C: Create a private cluster profile (`configs/cluster/<name>.yaml`, gitignored) + `.env`
+### Step C: Create a private cluster profile (`configs/cluster/<name>.yaml`, gitignored)
 
-`ml-core` ships only generic hardware runtime bases (`cluster/slurm_nvidia.yaml` for `--nv` and `cluster/slurm_rocm.yaml` for `--rocm`) where all site and resource fields (`cluster.name`, `partition`, `container`, `gpus_per_node`, `cpus_per_task`, `mem_gb`, `time`, `array_parallelism`) are **required (`???`)**.
-
-For each real cluster (or partition), create a gitignored `configs/cluster/<cluster_name>.yaml` named after the cluster itself (not the GPU chip):
+`ml-core` ships generic bases (`cluster/slurm_nvidia.yaml` for `--nv`, `cluster/slurm_rocm.yaml`
+for `--rocm`) whose site and resource fields are **required (`???`)**. Each cluster gets a
+gitignored profile named after the cluster (`cluster_setup.sh --cluster NAME` writes one from the
+project's template):
 
 ```yaml
 # @package _global_
 defaults:
-  - /cluster/slurm_nvidia          # or /cluster/slurm_rocm for AMD ROCm GPUs/APUs
+  - /cluster/slurm_nvidia          # or /cluster/slurm_rocm
   - _self_
 
 cluster:
@@ -170,43 +171,30 @@ cluster:
 
 hydra:
   launcher:
-    partition: <private-partition>
-    account: <private-account>
+    partition: <partition>
+    account: <account>
     container: /scratch/user/containers/ml-base-cu126.sif
-    python_bin: /scratch/user/reps/my-project/.venv-cluster/bin/python3
-    binds:
-      - /scratch/user:/scratch/user
-      - /data/shared:/data/shared:ro
-    gpus_per_node: 1
-    tasks_per_node: 1
+    binds: [/scratch/user:/scratch/user, /data/shared:/data/shared:ro]   # paths outside $HOME
+    gpus_per_node: 1               # 0 on partitions that hand out whole nodes without GPU GRES
     cpus_per_task: 8
     mem_gb: 32
     time: "04:00:00"
     array_parallelism: 4
 ```
 
-> **Tip on `binds`:** Include your `/scratch` or `/work` workspace parent directory in `binds` whenever your repos or datasets sit outside `$HOME`, so Singularity on compute nodes can resolve the project's venv, any editable sibling clones and `$ML_DATA_ROOT`.
+Set `ML_DATA_ROOT` and `ML_RUNS_DIR` in `.env`; `cluster_setup.sh` already points
+`ML_PYTHON_BIN` at `.venv-cluster`.
 
-And set paths in `.env` (gitignored):
-
-```bash
-ML_DATA_ROOT=/scratch/$USER/data
-ML_RUNS_DIR=/scratch/$USER/runs
-```
-
-### Step D: Smoke-test GPU visibility & Submit via `submit_slurm.sh`
+### Step D: Check the GPU, then submit
 
 ```bash
-# 1. Quick GPU visibility check on a compute node (NVIDIA --nv or AMD --rocm)
 srun --partition=<part> --gres=gpu:1 --time=00:05:00 \
-  singularity exec --nv ~/containers/ml-base-cu126.sif \
-  "$PWD/.venv-cluster/bin/python3" -c "import torch, ml_core; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
-
-# 2. Dry-run & submit Slurm sweeps from the login node (zero host Python needed!)
-ml-submit ~/containers/ml-base-cu126.sif \
-  experiment=my_experiment 'model=glob(*)' \
-  cluster=cluster_a hydra.launcher.dry_run=true
+  singularity exec --nv ~/containers/ml-base-cu126.sif .venv-cluster/bin/python3 \
+  -c "import torch; print(torch.cuda.get_device_name(0))"
 ```
+
+Drop `--gres` on partitions without GPU GRES. Submitting, dry runs and packing are in
+[training_and_eval.md](training_and_eval.md#4-submitting-sweeps--ddp-to-slurm--singularity).
 
 > **AMD ROCm Notes:** Inherit `/cluster/slurm_rocm` (`--rocm`, never `--nv`), avoid CUDA-only packages like `cupy-cuda*`, and keep `MIOPEN_USER_DB_PATH=/tmp/miopen-cache` (already set in `cluster/slurm_rocm.yaml`) to prevent SQLite cache locks across array tasks.
 
