@@ -2,9 +2,11 @@
 # Create a lightweight layered editable venv for a project ON TOP of a shared base .sif.
 #
 # - Inherits PyTorch + CUDA/ROCm + ml-core from the shared base .sif (`--system-site-packages`).
-# - Automatically resolves and installs any missing pure-Python third-party dependencies of your
-#   project (e.g., `tensorly`, `zencfg`, `h5py`) while strictly overriding `torch`/`triton` so the
-#   container's GPU-compiled PyTorch is NEVER overwritten.
+# - Installs the pure-Python third-party dependencies of your project (e.g., `tensorly`, `h5py`)
+#   at the exact versions in the project's uv.lock (`uv export --frozen`, then `--no-deps`),
+#   skipping torch/triton/CUDA wheels so the container's GPU-compiled PyTorch is NEVER overwritten.
+#   Without a uv.lock (or with LOCKED=0) it falls back to resolving from pyproject.toml, which is
+#   not reproducible and prints a warning.
 # - Installs your project and any sibling co-developed repos as editable (`-e`), so `git pull` or
 #   code edits take effect immediately with ZERO container rebuilds!
 #
@@ -35,7 +37,8 @@ fi
 
 RUNTIME="${SINGULARITY_BIN:-$(command -v apptainer || command -v singularity)}"
 PARENT_DIR="$(cd .. && pwd)"
-BINDS=(-B "$PARENT_DIR" -B "$PWD")
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BINDS=(-B "$PARENT_DIR" -B "$PWD" -B "$SCRIPT_DIR")
 
 OVERRIDES_FILE="$(mktemp "$PWD/.uv_overrides.XXXXXX")"
 trap 'rm -f "$OVERRIDES_FILE"' EXIT
@@ -50,9 +53,22 @@ for p in "${EDITABLE_PATHS[@]}"; do
   EDIT_ARGS+=(-e "$p")
 done
 
-echo "Installing editable project(s) and pure-Python dependencies (preserving .sif PyTorch)..."
-"$RUNTIME" exec "${BINDS[@]}" "$SIF" env VIRTUAL_ENV="$PWD/$VENV_DIR" \
-  /opt/uv/uv pip install --overrides "$OVERRIDES_FILE" "${EDIT_ARGS[@]}"
+if [[ "${LOCKED:-1}" == "1" && -f "$PWD/uv.lock" ]]; then
+  REQS_FILE="$PWD/$VENV_DIR/requirements.lock.txt"
+  echo "Exporting pinned dependencies from $PWD/uv.lock (torch/triton/CUDA wheels skipped)..."
+  "$RUNTIME" exec "${BINDS[@]}" "$SIF" env UV_BIN=/opt/uv/uv \
+    bash "$SCRIPT_DIR/locked_requirements.sh" "$PWD" --skip-torch > "$REQS_FILE"
+  echo "Installing $(wc -l < "$REQS_FILE") pinned packages and the editable project(s)..."
+  "$RUNTIME" exec "${BINDS[@]}" "$SIF" env VIRTUAL_ENV="$PWD/$VENV_DIR" \
+    /opt/uv/uv pip install --no-deps -r "$REQS_FILE"
+  "$RUNTIME" exec "${BINDS[@]}" "$SIF" env VIRTUAL_ENV="$PWD/$VENV_DIR" \
+    /opt/uv/uv pip install --no-deps "${EDIT_ARGS[@]}"
+else
+  echo "WARNING: no uv.lock (or LOCKED=0): resolving from pyproject.toml; versions are not pinned." >&2
+  echo "Installing editable project(s) and pure-Python dependencies (preserving .sif PyTorch)..."
+  "$RUNTIME" exec "${BINDS[@]}" "$SIF" env VIRTUAL_ENV="$PWD/$VENV_DIR" \
+    /opt/uv/uv pip install --overrides "$OVERRIDES_FILE" "${EDIT_ARGS[@]}"
+fi
 
 echo "Verifying imports inside '$VENV_DIR'..."
 "$RUNTIME" exec "${BINDS[@]}" "$SIF" "$PWD/$VENV_DIR/bin/python3" -c \

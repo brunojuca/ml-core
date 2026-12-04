@@ -22,7 +22,7 @@ Do **not** build a separate 8 GB container for every research repo. Instead:
 
 ### Why This Solves Both Container Sprawl and Local Iteration
 - PyTorch, CUDA/ROCm, Lightning, Hydra, and MLflow live inside the read-only base `.sif` under `/opt` (world-readable for non-root Singularity users, rebuilt only when upgrading PyTorch/CUDA/ROCm).
-- `setup_project_venv.sh` automatically installs any extra pure-Python dependencies of your project (e.g., `tensorly`, `zencfg`, `h5py`) into `.venv-cluster` while strictly locking out PyPI `torch`/`triton` so the `.sif`'s CUDA/ROCm PyTorch is never touched.
+- `setup_project_venv.sh` installs your project's pure-Python dependencies (e.g., `tensorly`, `h5py`) into `.venv-cluster` at the exact versions in the project's `uv.lock` (`--no-deps`), skipping `torch`/`triton`/CUDA wheels so the `.sif`'s CUDA/ROCm PyTorch is never touched. Without a `uv.lock` (or with `LOCKED=0`) it falls back to resolving from `pyproject.toml` and warns that versions are not pinned.
 - Your project repos (`ml-sno`, `ml-core`, `neuraloperator`, `torchshearlet`) are installed as **editable (`-e`)** packages inside `.venv-cluster` — whenever you edit or `git pull` any of them on the cluster, **Python picks up your changes immediately with zero container rebuilds**.
 
 ---
@@ -43,6 +43,15 @@ GHCR_OWNER=<your-github-user> bash containers/build_push.sh cu130   # NVIDIA CUD
 GHCR_OWNER=<your-github-user> bash containers/build_push.sh rocm    # AMD ROCm (e.g., Instinct MI300A / gfx942)
 ```
 
+How the images stay reproducible:
+
+- **Locked packages.** Everything except the base image's own Python stack is installed from `ml-core`'s `uv.lock` ([locked_requirements.sh](../containers/locked_requirements.sh) exports it; installs use `--no-deps`). CUDA images take torch from the lock (`torch==<v>+cu126`); the ROCm image keeps the base image's ROCm torch and installs every other locked package. Update versions with `uv lock --upgrade`, commit, then rebuild.
+- **Pinned uv.** `UV_VERSION` in the Dockerfile.
+- **Immutable tags.** Each build is tagged `<backend>-<ml-core version>-g<commit>` as well as the moving `<backend>` tag. A dirty tree is refused unless `ALLOW_DIRTY=1`.
+- **Digests.** After a push, `build_push.sh` appends the image digest to `containers/image_digests.tsv`; commit it. `/opt/ml/IMAGE_INFO.json` in the image (commit, backend, lock hash) is copied into each run's `run_metadata.json`.
+- **Base images.** `CUDA_BASE_IMAGE` and `ROCM_BASE_IMAGE` are versioned tags; for full immutability pass them by digest (`nvidia/cuda@sha256:...`).
+- **Torch versions differ by backend.** The ROCm image uses the base image's torch, which can be older than the locked CUDA torch. Compare results across backends with care.
+
 ---
 
 ## 4. Cluster Login-Node Setup (One-Time per Cluster)
@@ -55,6 +64,9 @@ singularity registry login --username "<your-github-user>" docker://ghcr.io
 
 # Pull the backend matching this cluster's GPUs (cu126, cu130, or rocm)
 GHCR_OWNER=<your-github-user> bash ../ml-core/containers/pull_sif.sh cu130 ~/containers/ml-base-cu130.sif
+
+# For reported runs, pull the immutable tag (or digest) instead of the moving one
+GHCR_OWNER=<your-github-user> bash ../ml-core/containers/pull_sif.sh cu130-0.1.0-g<commit> ~/containers/ml-base-cu130-g<commit>.sif
 ```
 
 ### Standalone Package Usage (Git / PyPI) vs. Local Co-Development

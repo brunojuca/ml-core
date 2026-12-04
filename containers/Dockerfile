@@ -24,7 +24,15 @@
 #   docker build --target dev --build-arg BACKEND_FAMILY=cuda --build-arg TORCH_EXTRA=cu126 \
 #     -t ghcr.io/<owner>/ml-base:cu126-dev -f containers/Dockerfile .
 
+#
+# Reproducibility: every package except the base image's own comes from ml-core's uv.lock
+# (exported with containers/locked_requirements.sh and installed with --no-deps), uv itself is
+# pinned with UV_VERSION, and build_push.sh tags each image with the ml-core commit and records
+# its digest. /opt/ml/IMAGE_INFO.json inside the image names the commit and lock it was built from.
+
 ARG BACKEND_FAMILY=cuda
+ARG UV_VERSION=0.11.32
+ARG ML_CORE_REVISION=unknown
 ARG CUDA_BASE_IMAGE=nvidia/cuda:12.6.3-runtime-ubuntu22.04
 ARG ROCM_BASE_IMAGE=rocm/pytorch:rocm6.3.3_ubuntu22.04_py3.10_pytorch_release_2.4.0
 
@@ -35,6 +43,8 @@ FROM ${CUDA_BASE_IMAGE} AS base-cuda
 
 ARG PYTHON_VERSION=3.12
 ARG TORCH_EXTRA=cu126
+ARG UV_VERSION
+ARG ML_CORE_REVISION
 
 # Keep uv and Python under world-readable /opt (never /root, which is 0700 under Singularity!).
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -49,10 +59,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /opt/uv /opt/python /opt/ml/bin \
-    && curl -LsSf https://astral.sh/uv/install.sh | sh
+    && curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
 
 WORKDIR /opt/ml
-COPY pyproject.toml README.md /opt/ml/
+COPY pyproject.toml uv.lock README.md /opt/ml/
+COPY containers/locked_requirements.sh /opt/ml/containers/
 COPY src /opt/ml/src
 
 # Install directly into /opt/python's site-packages so layered project venvs
@@ -60,8 +71,15 @@ COPY src /opt/ml/src
 RUN uv python install "${PYTHON_VERSION}" \
     && PY_BIN="$(uv python find "${PYTHON_VERSION}")" \
     && PY_BIN_DIR="$(dirname "$PY_BIN")" \
-    && uv pip install --python "$PY_BIN" --system --break-system-packages \
-        --torch-backend "${TORCH_EXTRA}" --no-cache ".[${TORCH_EXTRA}]" \
+    && bash /opt/ml/containers/locked_requirements.sh /opt/ml --extra "${TORCH_EXTRA}" \
+        > /opt/ml/requirements.lock.txt \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps \
+        --extra-index-url "https://download.pytorch.org/whl/${TORCH_EXTRA}" \
+        --index-strategy unsafe-best-match -r /opt/ml/requirements.lock.txt \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps . \
+    && printf '{"ml_core_revision": "%s", "backend": "%s", "uv_lock_sha256": "%s"}\n' \
+        "${ML_CORE_REVISION}" "${TORCH_EXTRA}" "$(sha256sum /opt/ml/uv.lock | cut -d' ' -f1)" \
+        > /opt/ml/IMAGE_INFO.json \
     && ln -sf "$PY_BIN" /opt/ml/bin/python3 \
     && ln -sf "$PY_BIN" /opt/ml/bin/python \
     && for cli in ml-train ml-eval ml-sync ml-pull; do \
@@ -73,6 +91,9 @@ RUN uv python install "${PYTHON_VERSION}" \
 # Branch 2: AMD ROCm base (reuses ROCm PyTorch + RCCL from official base image)
 # ------------------------------------------------------------------------------
 FROM ${ROCM_BASE_IMAGE} AS base-rocm
+
+ARG UV_VERSION
+ARG ML_CORE_REVISION
 
 ENV DEBIAN_FRONTEND=noninteractive \
     UV_LINK_MODE=copy \
@@ -86,20 +107,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /opt/uv /opt/ml/bin \
-    && curl -LsSf https://astral.sh/uv/install.sh | sh
+    && curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
 
 WORKDIR /opt/ml
-COPY pyproject.toml README.md /opt/ml/
+COPY pyproject.toml uv.lock README.md /opt/ml/
+COPY containers/locked_requirements.sh /opt/ml/containers/
 COPY src /opt/ml/src
 
-# Install ml-core + pure-Python deps directly into the image's ROCm Python so gfx942/MI300A
-# PyTorch stays untouched and `uv venv --system-site-packages` sees everything natively.
+# Install ml-core + its locked pure-Python deps directly into the image's ROCm Python so
+# gfx942/MI300A PyTorch stays untouched (torch, triton and CUDA wheels are skipped) and
+# `uv venv --system-site-packages` sees everything natively. The "cpu" extra is exported
+# only because its torch pulls no CUDA wheels; torch itself is not installed.
 RUN PY_BIN="$(command -v python3)" \
     && PY_BIN_DIR="$(dirname "$PY_BIN")" \
+    && bash /opt/ml/containers/locked_requirements.sh /opt/ml --extra cpu --skip-torch \
+        > /opt/ml/requirements.lock.txt \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps \
+        -r /opt/ml/requirements.lock.txt \
     && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps . \
-    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache \
-        hydra-core omegaconf lightning torchmetrics mlflow \
-        pandas numpy matplotlib loguru python-dotenv pyyaml psutil tqdm typer \
+    && printf '{"ml_core_revision": "%s", "backend": "rocm", "uv_lock_sha256": "%s"}\n' \
+        "${ML_CORE_REVISION}" "$(sha256sum /opt/ml/uv.lock | cut -d' ' -f1)" \
+        > /opt/ml/IMAGE_INFO.json \
     && ln -sf "$PY_BIN" /opt/ml/bin/python3 \
     && ln -sf "$PY_BIN" /opt/ml/bin/python \
     && for cli in ml-train ml-eval ml-sync ml-pull; do \
@@ -112,6 +140,10 @@ RUN PY_BIN="$(command -v python3)" \
 # ------------------------------------------------------------------------------
 FROM base-${BACKEND_FAMILY} AS runtime
 
+ARG ML_CORE_REVISION
+LABEL org.opencontainers.image.revision="${ML_CORE_REVISION}" \
+      org.opencontainers.image.source="https://github.com/brunojuca/ml-core"
+
 ENTRYPOINT []
 CMD ["/opt/ml/bin/python3", "-c", "import torch; print(torch.__version__, 'cuda/rocm:', torch.cuda.is_available())"]
 
@@ -122,8 +154,10 @@ FROM runtime AS dev
 
 RUN PY_BIN="$(readlink -f /opt/ml/bin/python3)" \
     && PY_BIN_DIR="$(dirname "$PY_BIN")" \
-    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache \
-        ipykernel jupyterlab pytest ruff \
+    && bash /opt/ml/containers/locked_requirements.sh /opt/ml --extra dev --skip-torch \
+        > /opt/ml/requirements-dev.lock.txt \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps \
+        -r /opt/ml/requirements-dev.lock.txt \
     && for cli in jupyter pytest ruff; do \
          if [ -x "$PY_BIN_DIR/$cli" ]; then ln -sf "$PY_BIN_DIR/$cli" "/opt/ml/bin/$cli"; fi; \
        done \

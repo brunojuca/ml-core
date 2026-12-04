@@ -10,6 +10,11 @@
 #   GHCR_OWNER=myuser bash containers/build_push.sh rocm
 #   GHCR_OWNER=myuser TARGET=dev bash containers/build_push.sh cu126
 #   GHCR_OWNER=myuser PUSH=0 bash containers/build_push.sh cu126   # build locally only
+#
+# Each build is tagged twice: an immutable `<backend>-<ml-core version>-g<commit>` tag and the
+# moving `<backend>` tag. Pull the immutable tag (or the printed digest) for runs you report.
+# After a push, the digest is appended to containers/image_digests.tsv; commit that file.
+# The build refuses a dirty working tree unless ALLOW_DIRTY=1, so every image maps to a commit.
 
 set -euo pipefail
 
@@ -22,7 +27,18 @@ TAG_SUFFIX=""
 [[ "$TARGET" != "runtime" ]] && TAG_SUFFIX="-${TARGET}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMAGE="ghcr.io/${GHCR_OWNER}/${IMAGE_NAME}:${BACKEND}${TAG_SUFFIX}"
+REVISION="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)"
+if [[ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]]; then
+  if [[ "${ALLOW_DIRTY:-0}" != "1" ]]; then
+    echo "Working tree is dirty; commit first (or set ALLOW_DIRTY=1 for a throwaway image)." >&2
+    exit 1
+  fi
+  REVISION="${REVISION}-dirty"
+fi
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/pyproject.toml" | head -1)"
+IMAGE_REPO="ghcr.io/${GHCR_OWNER}/${IMAGE_NAME}"
+IMAGE="${IMAGE_REPO}:${BACKEND}${TAG_SUFFIX}"
+IMMUTABLE="${IMAGE_REPO}:${BACKEND}${TAG_SUFFIX}-${VERSION}-g${REVISION}"
 
 case "$BACKEND" in
   cu126)
@@ -60,13 +76,20 @@ esac
 docker build \
   --target "$TARGET" \
   "${BUILD_ARGS[@]}" \
+  --build-arg ML_CORE_REVISION="$REVISION" \
+  -t "$IMMUTABLE" \
   -t "$IMAGE" \
   -f "$REPO_ROOT/containers/Dockerfile" \
   "$REPO_ROOT"
 
 if [[ "$PUSH" == "1" ]]; then
-  echo "Pushing $IMAGE ..."
+  echo "Pushing $IMMUTABLE and $IMAGE ..."
+  docker push "$IMMUTABLE"
   docker push "$IMAGE"
+  DIGEST="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMMUTABLE")"
+  printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$IMMUTABLE" "$DIGEST" "$REVISION" \
+    >> "$REPO_ROOT/containers/image_digests.tsv"
+  echo "Digest: $DIGEST (appended to containers/image_digests.tsv)"
 else
-  echo "Built locally (PUSH=0): $IMAGE"
+  echo "Built locally (PUSH=0): $IMMUTABLE, $IMAGE"
 fi

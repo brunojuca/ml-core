@@ -83,3 +83,35 @@ def test_deterministic_flag(value, expected):
 def test_deterministic_flag_rejects_unknown():
     with pytest.raises(ValueError):
         _deterministic_flag("sometimes")
+
+
+def test_container_info_reads_image_build_file(tmp_path, monkeypatch):
+    from ml_core.tracking.metadata import _container_info
+
+    info_file = tmp_path / "IMAGE_INFO.json"
+    info_file.write_text('{"ml_core_revision": "abc123", "backend": "cu130"}')
+    sif = tmp_path / "img.sif"
+    sif.write_bytes(b"x" * 10)
+    monkeypatch.setenv("ML_IMAGE_INFO", str(info_file))
+    monkeypatch.setenv("SINGULARITY_NAME", "img.sif")
+    monkeypatch.setenv("SINGULARITY_CONTAINER", str(sif))
+    info = _container_info()
+    assert info["size_bytes"] == 10
+    assert info["build"] == {"ml_core_revision": "abc123", "backend": "cu130"}
+
+
+def test_locked_requirements_script_skips_torch():
+    script = Path(__file__).resolve().parents[1] / "containers" / "locked_requirements.sh"
+    root = script.parents[1]
+    out = subprocess.run(
+        ["bash", str(script), str(root), "--extra", "cu126", "--skip-torch"],
+        capture_output=True,
+        text=True,
+    )
+    if out.returncode != 0 and "uv" in out.stderr and "not found" in out.stderr:
+        pytest.skip("uv not installed")
+    assert out.returncode == 0, out.stderr
+    names = [line.split("==")[0].lower() for line in out.stdout.splitlines()]
+    assert "lightning" in names and "hydra-core" in names
+    assert not any(n in ("torch", "triton") or n.startswith("nvidia-") for n in names)
+    assert all("==" in line for line in out.stdout.splitlines())
