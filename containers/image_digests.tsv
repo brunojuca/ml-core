@@ -1,3 +1,4 @@
 pushed_at_utc	image	digest	ml_core_revision
 2026-12-04T00:38:31Z	ghcr.io/brunojuca/ml-base:cu126-0.1.0-g47ec0d16bf39	ghcr.io/brunojuca/ml-base@sha256:c29090c867308d9e684d5516ffa0eec8fee059909cc7d725b0d4e24a773d608a	47ec0d16bf39
 2026-12-04T01:01:48Z	ghcr.io/brunojuca/ml-base:cu130-0.1.0-gbbd61801c1be	ghcr.io/brunojuca/ml-base@sha256:28196b524044bb3bd59350cfeb3f4d64a8b974c873fd299af44d884ec1e19c50	bbd61801c1be
+2026-12-04T02:45:45Z	ghcr.io/brunojuca/ml-base:cu126-0.1.0-gd70395076ba9	ghcr.io/brunojuca/ml-base@sha256:ad0a7730fc0f9aad9f04ea520759a55606b801d51ebfa7e412af4a93b30a7585	d70395076ba9
