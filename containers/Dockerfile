@@ -70,8 +70,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_HTTP_RETRIES=8 \
     UV_INSTALL_DIR=/opt/uv \
     UV_PYTHON_INSTALL_DIR=/opt/python \
-    PATH="/opt/ml/bin:/opt/uv:$PATH" \
-    MPLCONFIGDIR=/tmp/matplotlib
+    PATH="/opt/ml/bin:/opt/uv:$PATH"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git openssh-client libglib2.0-0 \
@@ -133,7 +132,6 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_INSTALL_DIR=/opt/uv \
     UV_PYTHON_INSTALL_DIR=/opt/python \
     PATH="/opt/ml/bin:/opt/uv:$PATH" \
-    MPLCONFIGDIR=/tmp/matplotlib \
     MIOPEN_USER_DB_PATH=/tmp/miopen-cache \
     MIOPEN_CUSTOM_CACHE_DIR=/tmp/miopen-cache
 
