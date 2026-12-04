@@ -30,6 +30,10 @@
 # pinned with UV_VERSION, and build_push.sh tags each image with the ml-core commit and records
 # its digest. /opt/ml/IMAGE_INFO.json inside the image names the commit and lock it was built from.
 #
+# Downloads (about 3 GB of CUDA wheels) go through a BuildKit cache mount, so a failed or repeated
+# build reuses what was already downloaded; the cache is not part of the image. uv waits up to
+# 300 s per read and retries 8 times (UV_HTTP_TIMEOUT, UV_HTTP_RETRIES).
+#
 # The helper scripts (containers/*.sh) are copied to /opt/ml/containers/, so a project can use them
 # without cloning ml-core on the cluster, e.g.
 #   singularity exec ml-base.sif cat /opt/ml/containers/submit_slurm.sh > ~/bin/ml-submit
@@ -58,6 +62,8 @@ ARG ML_CORE_REVISION
 ENV DEBIAN_FRONTEND=noninteractive \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
+    UV_HTTP_TIMEOUT=300 \
+    UV_HTTP_RETRIES=8 \
     UV_INSTALL_DIR=/opt/uv \
     UV_PYTHON_INSTALL_DIR=/opt/python \
     PATH="/opt/ml/bin:/opt/uv:$PATH" \
@@ -76,15 +82,16 @@ COPY src /opt/ml/src
 
 # Install directly into /opt/python's site-packages so layered project venvs
 # (`uv venv --system-site-packages`) inherit PyTorch & ml-core natively via sys.base_prefix.
-RUN uv python install "${PYTHON_VERSION}" \
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    uv python install "${PYTHON_VERSION}" \
     && PY_BIN="$(uv python find "${PYTHON_VERSION}")" \
     && PY_BIN_DIR="$(dirname "$PY_BIN")" \
     && bash /opt/ml/containers/locked_requirements.sh /opt/ml --extra "${TORCH_EXTRA}" \
         > /opt/ml/requirements.lock.txt \
-    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-deps \
         --extra-index-url "https://download.pytorch.org/whl/${TORCH_EXTRA}" \
         --index-strategy unsafe-best-match -r /opt/ml/requirements.lock.txt \
-    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps . \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-deps . \
     && "$PY_BIN" -c "import sys, torch; want = '${TORCH_EXTRA}'; got = torch.version.cuda or 'cpu'; \
 exp = 'cpu' if want == 'cpu' else want[2:-1] + '.' + want[-1]; \
 sys.exit(0 if got == exp else f'torch {torch.__version__} is built for CUDA {got}, expected {exp}')" \
@@ -115,6 +122,8 @@ ARG ML_CORE_REVISION
 ENV DEBIAN_FRONTEND=noninteractive \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
+    UV_HTTP_TIMEOUT=300 \
+    UV_HTTP_RETRIES=8 \
     UV_INSTALL_DIR=/opt/uv \
     UV_PYTHON_INSTALL_DIR=/opt/python \
     PATH="/opt/ml/bin:/opt/uv:$PATH" \
@@ -137,21 +146,22 @@ COPY src /opt/ml/src
 #    wheels). 2) torch==<locked version>+rocm<ROCM_VERSION> from the PyTorch ROCm index, with
 #    the locked list as constraints, so only pytorch-triton-rocm (pinned exactly by torch) is
 #    resolved. 3) ml-core itself. 4) Check that torch is a ROCm build of the expected version.
-RUN uv python install "${PYTHON_VERSION}" \
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    uv python install "${PYTHON_VERSION}" \
     && PY_BIN="$(uv python find "${PYTHON_VERSION}")" \
     && PY_BIN_DIR="$(dirname "$PY_BIN")" \
     && bash /opt/ml/containers/locked_requirements.sh /opt/ml --extra cpu --skip-torch \
         > /opt/ml/requirements.lock.txt \
-    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-deps \
         -r /opt/ml/requirements.lock.txt \
     && TORCH_VERSION="$(bash /opt/ml/containers/locked_requirements.sh /opt/ml --extra cu126 \
         | sed -n 's/^torch==\([0-9.]*\)+cu126.*/\1/p' | head -1)" \
     && test -n "$TORCH_VERSION" \
-    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages \
         --index-url "https://download.pytorch.org/whl/rocm${ROCM_VERSION}" \
         --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match \
         -c /opt/ml/requirements.lock.txt "torch==${TORCH_VERSION}+rocm${ROCM_VERSION}" \
-    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps . \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-deps . \
     && "$PY_BIN" -c "import sys, torch; hip = getattr(torch.version, 'hip', None) or ''; \
 sys.exit(0 if hip.startswith('${ROCM_VERSION}') else f'torch {torch.__version__} has HIP {hip!r}, expected ${ROCM_VERSION}')" \
     && printf '{"ml_core_revision": "%s", "backend": "rocm%s", "torch": "%s", "uv_lock_sha256": "%s"}\n' \
@@ -181,11 +191,12 @@ CMD ["/opt/ml/bin/python3", "-c", "import torch; print(torch.__version__, 'cuda/
 # ------------------------------------------------------------------------------
 FROM runtime AS dev
 
-RUN PY_BIN="$(readlink -f /opt/ml/bin/python3)" \
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    PY_BIN="$(readlink -f /opt/ml/bin/python3)" \
     && PY_BIN_DIR="$(dirname "$PY_BIN")" \
     && bash /opt/ml/containers/locked_requirements.sh /opt/ml --extra dev --skip-torch \
         > /opt/ml/requirements-dev.lock.txt \
-    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-cache --no-deps \
+    && uv pip install --python "$PY_BIN" --system --break-system-packages --no-deps \
         -r /opt/ml/requirements-dev.lock.txt \
     && for cli in jupyter pytest ruff; do \
          if [ -x "$PY_BIN_DIR/$cli" ]; then ln -sf "$PY_BIN_DIR/$cli" "/opt/ml/bin/$cli"; fi; \
