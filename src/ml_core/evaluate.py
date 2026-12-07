@@ -8,13 +8,23 @@ paths when evaluating remote cluster checkpoints locally:
     ml-eval runs/<exp> --test                                # evaluate every run under <exp>
     ml-eval runs/<exp> --test -m configs/metrics/pde_eval.yaml
     ml-eval runs/<exp>/<run_id> --test -s metrics.r2._target_=ml_core.metrics.PooledR2Score
+    ml-eval runs/<exp> --test --skip-done                     # only runs not yet evaluated so
+
+Each evaluated run also gets ``eval_info.json``: the splits, the resolved metric set, the
+checkpoints used, and the code that computed them (package commits, venv setup mode, Slurm
+job). Its ``signature`` lets ``--skip-done`` (and ``ml-submit --eval``) skip runs whose last
+evaluation already matches the request. Baseline runs (``kind: baseline``) are skipped.
 """
 
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import math
+import os
+import socket
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -30,6 +40,7 @@ from ml_core.data import SplitDataModule
 from ml_core.metrics import build_metric_collection
 from ml_core.module import LitModule
 from ml_core.paths import RunPaths, resolve_data_dir
+from ml_core.tracking.metadata import package_provenance, setup_mode
 from ml_core.tracking.sync import find_run_dirs
 from ml_core.utils import write_json
 
@@ -267,6 +278,98 @@ def aggregate_eval_metrics(
     return agg
 
 
+def is_baseline(run_dir: Path) -> bool:
+    """A baseline run (``kind: baseline``) has precomputed metrics and no checkpoint."""
+    cfg = OmegaConf.load(RunPaths(Path(run_dir)).config)
+    return str(cfg.get("kind") or "") == "baseline"
+
+
+def _prepare_cfg(
+    paths: RunPaths, metrics_file: Path | None, overrides: list[str] | None
+) -> DictConfig:
+    cfg = OmegaConf.load(paths.config)
+    assert isinstance(cfg, DictConfig)
+    OmegaConf.set_struct(cfg, False)
+    if metrics_file is not None:
+        cfg.metrics = _load_metrics_yaml(metrics_file)
+    if overrides:
+        cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(overrides))  # type: ignore[assignment]
+    _rebase_data_paths(cfg)
+    return cfg
+
+
+def _unit_name(fold: int | None) -> str:
+    return "single" if fold is None else f"fold_{fold}"
+
+
+def _file_sig(path: Path) -> dict[str, Any]:
+    st = path.stat()
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+def eval_request(
+    cfg: DictConfig, paths: RunPaths, test: bool, folds: list[int] | None
+) -> dict[str, Any]:
+    """What an evaluation computes: splits, metric set and checkpoints, plus its signature.
+
+    Two evaluations with the same signature give the same numbers with the same code.
+    The signature does not cover code versions: after a fix in a metric or a dataset,
+    re-evaluate without ``--skip-done``.
+    """
+    units = _discover_units(cfg, paths, folds)
+    request: dict[str, Any] = {
+        "splits": ["train", "val"] + (["test"] if test else []),
+        "metrics": OmegaConf.to_container(cfg.get("metrics") or {}, resolve=True),
+        "checkpoints": {_unit_name(u): _file_sig(paths.checkpoint(u)) for u in units},
+    }
+    blob = json.dumps(request, sort_keys=True, default=str).encode()
+    request["signature"] = hashlib.sha256(blob).hexdigest()[:16]
+    return request
+
+
+def is_evaluated(
+    run_dir: Path,
+    test: bool = False,
+    folds: list[int] | None = None,
+    metrics_file: Path | None = None,
+    overrides: list[str] | None = None,
+) -> bool:
+    """True when the run's last ``ml-eval`` matches this request (same signature)."""
+    paths = RunPaths(Path(run_dir).resolve())
+    if not paths.eval_info.exists():
+        return False
+    try:
+        info = json.loads(paths.eval_info.read_text(encoding="utf-8"))
+        cfg = _prepare_cfg(paths, metrics_file, overrides)
+        request = eval_request(cfg, paths, test, folds)
+    except (OSError, ValueError, FileNotFoundError):
+        return False
+    units = _discover_units(cfg, paths, folds)
+    return info.get("signature") == request["signature"] and all(
+        paths.eval_metrics(u).exists() for u in units
+    )
+
+
+def _code_provenance(cfg: DictConfig) -> dict[str, Any]:
+    packages: dict[str, Any] = {}
+    for name in cfg.get("provenance_packages") or []:
+        info, _ = package_provenance(str(name))
+        git = info.get("git") or {}
+        source = info.get("source") or {}
+        packages[str(name)] = {
+            "version": info.get("version"),
+            "commit": source.get("commit_id") or git.get("commit"),
+            "dirty": git.get("dirty"),
+        }
+    return {
+        "setup_mode": setup_mode(),
+        "packages": packages,
+        "hostname": socket.gethostname(),
+        "cluster": os.environ.get("ML_CLUSTER", "local"),
+        "slurm_job_id": os.environ.get("SLURM_ARRAY_JOB_ID") or os.environ.get("SLURM_JOB_ID"),
+    }
+
+
 def evaluate_run(
     run_dir: Path,
     test: bool = False,
@@ -275,27 +378,60 @@ def evaluate_run(
     overrides: list[str] | None = None,
 ) -> dict[str, Any]:
     paths = RunPaths(Path(run_dir).resolve())
-    cfg = OmegaConf.load(paths.config)
-    assert isinstance(cfg, DictConfig)
-    OmegaConf.set_struct(cfg, False)
-
-    if metrics_file is not None:
-        cfg.metrics = _load_metrics_yaml(metrics_file)
-    if overrides:
-        cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(overrides))  # type: ignore[assignment]
-    _rebase_data_paths(cfg)
-
-    splits = ["train", "val"] + (["test"] if test else [])
+    cfg = _prepare_cfg(paths, metrics_file, overrides)
+    request = eval_request(cfg, paths, test, folds)
     units = _discover_units(cfg, paths, folds)
 
     results: dict[int | None, dict[str, dict[str, float]]] = {}
     for fold in units:
-        results[fold] = evaluate_unit(cfg, paths, fold, splits)
+        results[fold] = evaluate_unit(cfg, paths, fold, request["splits"])
 
+    write_json(
+        paths.eval_info,
+        {
+            "signature": request["signature"],
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "splits": request["splits"],
+            "units": [_unit_name(u) for u in units],
+            "metrics_file": str(metrics_file) if metrics_file else None,
+            "overrides": list(overrides or []),
+            "metrics": request["metrics"],
+            "checkpoints": request["checkpoints"],
+            **_code_provenance(cfg),
+        },
+    )
     return {
         "units": results,
         "aggregate": aggregate_eval_metrics(results),
     }
+
+
+def pending_runs(
+    targets: list[Path],
+    test: bool = False,
+    folds: list[int] | None = None,
+    metrics_file: Path | None = None,
+    overrides: list[str] | None = None,
+    skip_done: bool = True,
+) -> tuple[list[Path], dict[str, list[Path]]]:
+    """Run dirs to evaluate under ``targets``, and the ones left out (by reason)."""
+    todo: list[Path] = []
+    skipped: dict[str, list[Path]] = {"baseline": [], "evaluated": [], "no checkpoint": []}
+    for run_dir in find_run_dirs(targets):
+        if is_baseline(run_dir):
+            skipped["baseline"].append(run_dir)
+            continue
+        paths = RunPaths(run_dir)
+        try:
+            _discover_units(_prepare_cfg(paths, None, None), paths, folds)
+        except FileNotFoundError:
+            skipped["no checkpoint"].append(run_dir)
+            continue
+        if skip_done and is_evaluated(run_dir, test, folds, metrics_file, overrides):
+            skipped["evaluated"].append(run_dir)
+            continue
+        todo.append(run_dir)
+    return todo, skipped
 
 
 def _format_summary(
@@ -333,10 +469,24 @@ def main(
         list[str] | None,
         Option("--set", "-s", help="OmegaConf override, e.g. -s metrics.r2._target_=..."),
     ] = None,
+    skip_done: Annotated[
+        bool,
+        Option(
+            "--skip-done",
+            help="Skip runs whose eval_info.json already matches this request "
+            "(same splits, metrics and checkpoints).",
+        ),
+    ] = False,
 ) -> None:
-    run_dirs = find_run_dirs(targets)
-    if not run_dirs:
+    if not find_run_dirs(targets):
         raise FileNotFoundError(f"No run directories (containing config.yaml) found in {targets}")
+    run_dirs, skipped = pending_runs(
+        targets, test, folds, metrics_file, overrides, skip_done=skip_done
+    )
+    for reason, dirs in skipped.items():
+        if dirs:
+            log = logger.warning if reason == "no checkpoint" else logger.info
+            log(f"Skipping {len(dirs)} run(s), {reason}: {[d.name for d in dirs]}")
     for run_dir in run_dirs:
         res = evaluate_run(
             run_dir, test=test, folds=folds, metrics_file=metrics_file, overrides=overrides
