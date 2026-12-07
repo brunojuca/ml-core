@@ -75,11 +75,13 @@ ml-core commit (and any other git dependency) that the project was tested with.
 singularity registry login --username "<your-github-user>" docker://ghcr.io
 
 # Pull the backend matching this cluster's driver (cu126, cu130, or rocm).
-# Prefer the immutable tag that build_push.sh printed (or a digest from image_digests.tsv):
+# Prefer the immutable tag that build_push.sh printed (or a digest from image_digests.tsv).
+# The destination folder must exist: Singularity writes its temporary copy next to it.
+mkdir -p ~/containers
 singularity pull ~/containers/ml-base-cu126.sif docker://ghcr.io/<owner>/ml-base:cu126-0.1.0-g<commit>
 ```
 
-`containers/pull_sif.sh` does the same from an ml-core checkout. Pick the CUDA major the
+`containers/pull_sif.sh` does the same from an ml-core checkout, and creates the folder for you. Pick the CUDA major the
 driver supports: a driver that reports CUDA 12.x needs `cu126`; `cu130` needs a CUDA 13 driver.
 
 The image carries the helper scripts in `/opt/ml/containers/` (images built from this
