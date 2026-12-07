@@ -103,6 +103,22 @@ step "Project: $PROJECT"
 step "Image: $SIF"
 in_sif cat /opt/ml/IMAGE_INFO.json 2>/dev/null || echo "(no /opt/ml/IMAGE_INFO.json: image built before it existed)"
 
+# The project must be visible at the same path inside the container (bound with -B). If a
+# component of the path is a symlink (e.g. a workspace dir pointing to scratch storage), or the
+# site config ignores user binds, it is not, and every later step would fail obscurely.
+if ! in_sif test -r "$PROJECT/pyproject.toml" 2>/dev/null; then
+  real="$(cd "$PROJECT" && pwd -P)"
+  echo "Error: $PROJECT/pyproject.toml is not visible inside the container." >&2
+  if [[ "$real" != "$PROJECT" ]]; then
+    echo "  The path goes through a symlink (real path: $real)." >&2
+    echo "  Run from the real path instead:  cd \"$real\" && scripts/cluster_setup.sh ..." >&2
+  else
+    echo "  Check that $RUNTIME allows user binds here:" >&2
+    echo "    $RUNTIME exec -B \"$PROJECT\" \"$SIF\" ls \"$PROJECT\"" >&2
+  fi
+  exit 1
+fi
+
 [[ -n "$EXTRA" ]] || EXTRA="$(project_setting extra)"
 EXTRA_ARGS=()
 [[ -z "$EXTRA" ]] || EXTRA_ARGS=(--extra "$EXTRA")
