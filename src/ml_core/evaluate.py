@@ -141,7 +141,10 @@ def evaluate_split(
         y_pred = output_norm.denormalize(y_pred_norm)
         indices = range(len(rows), len(rows) + len(x))
 
-        if offset:
+        if getattr(lit_model, "metrics_normalized", False):
+            # Score in the loss space (``metrics_space: normalized``); no report offset.
+            y_pred, y = y_pred_norm, y_norm
+        elif offset:
             shift = torch.tensor([offset(i) for i in indices], dtype=y.dtype, device=device)
             shift = shift.view(-1, *([1] * (y.ndim - 1)))
             y_pred, y = y_pred + shift, y + shift

@@ -27,8 +27,9 @@ class LitModule(L.LightningModule):
     """Wraps any Hydra-instantiated backbone between input/output normalizers.
 
     - Loss is computed on normalized targets.
-    - Metrics are built from YAML (`{name: {_target_: ...}}`), computed in raw physical units,
-      and synchronized across DDP ranks.
+    - Metrics are built from YAML (`{name: {_target_: ...}}`), computed in raw physical units
+      (or in normalized units with ``metrics_space: normalized``), and synchronized across DDP
+      ranks.
     - Full resolved config is saved inside checkpoints for self-contained post-hoc evaluation.
     """
 
@@ -53,6 +54,7 @@ class LitModule(L.LightningModule):
 
         self.loss_fn = instantiate(self.cfg.criterion)
 
+        self.metrics_normalized = str(self.cfg.get("metrics_space", "physical")) == "normalized"
         metrics = build_metric_collection(self.cfg.get("metrics"))
         self.train_metrics = metrics.clone(prefix="train_")
         self.val_metrics = metrics.clone(prefix="val_")
@@ -107,7 +109,10 @@ class LitModule(L.LightningModule):
         )
         metrics = getattr(self, f"{phase}_metrics")
         if len(metrics) > 0:
-            metrics.update(self.model.output_norm.denormalize(y_pred_norm.detach()), y)
+            if self.metrics_normalized:
+                metrics.update(y_pred_norm.detach(), y_norm)
+            else:
+                metrics.update(self.model.output_norm.denormalize(y_pred_norm.detach()), y)
             self.log_dict(metrics, on_step=False, on_epoch=True)
         return loss
 

@@ -302,3 +302,36 @@ def test_kfold_cv_train_eval_and_sync(tmp_path):
     assert len(df) == 1
     assert "metrics.eval/test/rel_l2/mean" in df.columns
     assert "metrics.eval/test/rel_l2/std" in df.columns
+
+
+def test_metrics_space_normalized_scores_in_loss_units(tmp_path):
+    """``metrics_space: normalized`` reports metrics on normalized tensors (= the loss)."""
+    csv_path = tmp_path / "split.csv"
+    pd.DataFrame(
+        {"idx": list(range(12)), "split": ["train"] * 8 + ["val"] * 2 + ["test"] * 2}
+    ).to_csv(csv_path, index=False)
+
+    results = {}
+    for space in ("physical", "normalized"):
+        cfg = _base_cfg(tmp_path / f"runs_{space}", csv_path)
+        cfg["metrics_space"] = space
+        cfg["trainer"]["max_epochs"] = 1
+        paths = run_training(OmegaConf.create(cfg))
+        results[space] = evaluate_run(paths.root, test=True)["units"][None]["test"]
+
+    norm = results["normalized"]
+    # MSE on normalized tensors equals the MSE loss on normalized targets.
+    assert abs(norm["mse"] - norm["loss"]) < 1e-6
+    # Physical MSE differs by the output std^2 (targets have std != 1 here).
+    assert abs(results["physical"]["mse"] - results["physical"]["loss"]) > 1e-6
+
+
+def test_metrics_space_is_validated():
+    import pytest
+
+    from ml_core.schema import validate_config
+
+    cfg = _base_cfg("runs", "split.csv")
+    cfg["metrics_space"] = "z"
+    with pytest.raises(ValueError, match="metrics_space"):
+        validate_config(OmegaConf.create(cfg))
