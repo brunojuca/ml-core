@@ -35,6 +35,20 @@ grad_rel_l2:
   gradient: true
 ```
 
+### Metric units (`metrics_space`)
+
+The loss is always computed on normalized targets (see `normalization`). Metrics are computed in
+**physical** units by default: predictions are denormalized first. Set `metrics_space: normalized`
+to score in the loss space instead, e.g. to match a paper that reports errors on z-scored data.
+It applies to per-epoch metrics and to `ml-eval` (read from the run's saved config).
+
+```yaml
+normalization:
+  input: {_target_: ml_core.normalizers.Standardize}
+  output: {_target_: ml_core.normalizers.Standardize}
+metrics_space: normalized   # default: physical
+```
+
 ---
 
 ## 3. Training Locally & Auto-Resume

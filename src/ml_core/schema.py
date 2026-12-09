@@ -85,6 +85,10 @@ class RunConfig:
     monitor_mode: str = "min"
     scheduler: dict[str, Any] | None = None
     metrics: dict[str, Any] = field(default_factory=dict)
+    # Units the metrics are computed in: "physical" (denormalized, default) or
+    # "normalized" (the space the loss uses, e.g. to match papers that report
+    # errors on z-scored data). The loss is always on normalized targets.
+    metrics_space: str = "physical"
     callbacks: dict[str, Any] = field(default_factory=dict)
     # Importable packages whose version, install path and git state are recorded
     # in run_metadata.json (e.g. editable installs of sibling repositories).
@@ -168,6 +172,11 @@ def validate_config(cfg: DictConfig) -> DictConfig:
 
     if str(merged.monitor_mode) not in ("min", "max"):
         raise ValueError(f"monitor_mode must be 'min' or 'max', got {merged.monitor_mode!r}.")
+
+    if str(merged.metrics_space) not in ("physical", "normalized"):
+        raise ValueError(
+            f"metrics_space must be 'physical' or 'normalized', got {merged.metrics_space!r}."
+        )
 
     return merged
 
