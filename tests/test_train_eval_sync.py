@@ -335,3 +335,18 @@ def test_metrics_space_is_validated():
     cfg["metrics_space"] = "z"
     with pytest.raises(ValueError, match="metrics_space"):
         validate_config(OmegaConf.create(cfg))
+
+
+def test_metrics_yaml_keeps_interpolations(tmp_path):
+    """A metrics file may refer to the run config; it resolves once attached to cfg.metrics."""
+    from ml_core.evaluate import _load_metrics_yaml
+
+    (tmp_path / "base.yaml").write_text("mse:\n  _target_: torchmetrics.MeanSquaredError\n")
+    (tmp_path / "m.yaml").write_text(
+        "defaults:\n  - base\n  - _self_\nper_field:\n  names: ${data.targets}\n"
+    )
+    metrics = _load_metrics_yaml(tmp_path / "m.yaml")
+    cfg = OmegaConf.create({"data": {"targets": ["pressure", "velocity"]}})
+    cfg.metrics = metrics
+    assert list(cfg.metrics.per_field.names) == ["pressure", "velocity"]
+    assert cfg.metrics.mse._target_ == "torchmetrics.MeanSquaredError"

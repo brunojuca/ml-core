@@ -66,7 +66,9 @@ def _load_metrics_yaml(path: Path) -> DictConfig:
                 base_path = path.parent / f"{item}.yaml"
                 if base_path.exists():
                     merged = OmegaConf.merge(merged, _load_metrics_yaml(base_path))
-    cleaned = OmegaConf.create({k: v for k, v in raw.items() if k != "defaults"})
+    # masked_copy keeps interpolations unresolved: a metrics file may refer to the run's
+    # config (e.g. ``targets: ${data.targets}``), resolved once it sits in cfg.metrics.
+    cleaned = OmegaConf.masked_copy(raw, [k for k in raw.keys() if k != "defaults"])
     return OmegaConf.merge(merged, cleaned)  # type: ignore[return-value]
 
 
