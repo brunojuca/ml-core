@@ -54,6 +54,32 @@ How the images stay reproducible:
 - **Same torch on every backend.** CUDA and ROCm images run the same torch version; kernels still differ, so compare results across backends with care.
 - **ROCm drivers.** The ROCm wheel bundles the ROCm 7.2 user-space libraries; the cluster's amdgpu kernel driver must support ROCm 7.2.
 
+### ARM64 images (NVIDIA GH200 / Grace nodes)
+
+Grace nodes are `aarch64`, so x86 images don't start there. The lock already has aarch64
+wheels for torch and the CUDA libraries; only the image differs. `PLATFORM=linux/arm64`
+builds one, tagged with an `-arm64` suffix (`cu130-arm64`, `cu130-arm64-dev`, plus the
+immutable `...-<version>-g<commit>` tag), so it never replaces the x86 tags:
+
+```bash
+# Natively on GitHub's arm64 runners (no emulation): Actions tab > "Build base image", or
+gh workflow run base-image.yml -f backend=cu130 -f platform=linux/arm64 -f target=runtime
+# Locally on x86 (QEMU, slow): docker run --privileged --rm tonistiigi/binfmt --install arm64
+GHCR_OWNER=<your-github-user> PLATFORM=linux/arm64 bash containers/build_push.sh cu130
+```
+
+The workflow pushes with `GITHUB_TOKEN`: if the `ml-base` package was first pushed from a
+laptop, give this repository Write access once under the package's "Manage Actions access".
+It prints the digest line for `image_digests.tsv` in the job summary; commit it by hand.
+
+On the cluster, an arm64 `.sif` only runs on the ARM nodes, and the layered venv is tied to
+its image: build it **on an ARM node** in its own folder, e.g.
+`srun -p <arm-partition> -n 1 -c 8 -t 00:30:00 scripts/cluster_setup.sh <cu130-arm64.sif> --extra cu130 --venv .venv-arm64 --no-submit`
+(run the usual x86 setup on the login node first: `.deps/` is then already at the locked
+commits and the ARM node only downloads the locked PyPI wheels, so it needs PyPI access). `cluster_setup.sh` points `ML_PYTHON_BIN` in `.env` at the
+last venv it built, so in the ARM cluster profile set
+`hydra.launcher.python_bin: .venv-arm64/bin/python3` explicitly.
+
 Disk on the build machine: a build that fails keeps its downloaded wheels (a few GB) in a BuildKit
 cache, so running it again resumes the downloads; a successful build empties that cache. Set
 `KEEP_UV_CACHE=1` to keep it for faster repeated builds. Docker still keeps build layers and old
