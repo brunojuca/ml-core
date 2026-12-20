@@ -1,0 +1,75 @@
+# Build and push an ml-base image on a GitHub-hosted runner, natively for the chosen
+# architecture (arm64 images for GH200 / Grace nodes, without QEMU emulation).
+#
+# Run it from the Actions tab ("Build base image" > Run workflow), or:
+#   gh workflow run base-image.yml -f backend=cu130 -f platform=linux/arm64 -f target=runtime
+#
+# It calls containers/build_push.sh, so tags are the same as a local build:
+#   ghcr.io/<owner>/ml-base:<backend>[-arm64][-dev] and an immutable ...-<version>-g<commit> tag.
+# The digest line for containers/image_digests.tsv is printed in the job summary; commit it.
+#
+# Pushing with GITHUB_TOKEN to a package that was first pushed from a laptop needs, once:
+# package settings > "Manage Actions access" > add this repository with the Write role.
+name: Build base image
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: "Torch backend"
+        type: choice
+        options: [cu130, cu126, cpu]
+        default: cu130
+      platform:
+        description: "CPU architecture"
+        type: choice
+        options: [linux/arm64, linux/amd64]
+        default: linux/arm64
+      target:
+        description: "Dockerfile target (dev adds JupyterLab, pytest, ruff)"
+        type: choice
+        options: [runtime, dev]
+        default: runtime
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ${{ inputs.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space (CUDA images and torch wheels need ~20 GB)
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af || true
+          df -h /
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        env:
+          GHCR_OWNER: ${{ github.repository_owner }}
+          PLATFORM: ${{ inputs.platform }}
+          TARGET: ${{ inputs.target }}
+          DOCKER_BUILDKIT: "1"
+        run: bash containers/build_push.sh "${{ inputs.backend }}"
+
+      - name: Digest for containers/image_digests.tsv
+        run: |
+          {
+            echo '### Image pushed'
+            echo 'Append this line to `containers/image_digests.tsv` and commit it:'
+            echo '```'
+            tail -1 containers/image_digests.tsv
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -1 containers/image_digests.tsv

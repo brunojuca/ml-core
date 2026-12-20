@@ -11,6 +11,13 @@
 #   GHCR_OWNER=myuser TARGET=dev bash containers/build_push.sh cu126
 #   GHCR_OWNER=myuser PUSH=0 bash containers/build_push.sh cu126   # build locally only
 #   GHCR_OWNER=myuser KEEP_UV_CACHE=1 bash containers/build_push.sh cu126   # keep downloaded wheels
+#   GHCR_OWNER=myuser PLATFORM=linux/arm64 bash containers/build_push.sh cu130  # ARM nodes (GH200)
+#
+# PLATFORM (default: the build machine's architecture) selects the CPU architecture. linux/arm64 images get
+# an `-arm64` tag suffix (e.g. cu130-arm64), so they never overwrite the x86 tags. On an x86
+# machine an arm64 build runs under QEMU emulation (needs `docker run --privileged --rm
+# tonistiigi/binfmt --install arm64` once) and is slow; the GitHub Actions workflow
+# .github/workflows/base-image.yml builds it natively on an arm64 runner.
 #
 # Disk: a build that fails keeps its downloaded wheels in a BuildKit cache so a re-run resumes;
 # a successful build empties that cache unless KEEP_UV_CACHE=1. Docker still keeps old layers
@@ -28,8 +35,26 @@ GHCR_OWNER="${GHCR_OWNER:?Set GHCR_OWNER (your GitHub username or org)}"
 IMAGE_NAME="${IMAGE_NAME:-ml-base}"
 TARGET="${TARGET:-runtime}"
 PUSH="${PUSH:-1}"
+PLATFORM="${PLATFORM:-}"
+if [[ -z "$PLATFORM" && "$(uname -m)" == "aarch64" ]]; then
+  PLATFORM=linux/arm64  # native ARM build machine: still tag it -arm64
+fi
 TAG_SUFFIX=""
-[[ "$TARGET" != "runtime" ]] && TAG_SUFFIX="-${TARGET}"
+case "$PLATFORM" in
+  "" | linux/amd64) ;;
+  linux/arm64)
+    TAG_SUFFIX="-arm64"
+    if [[ "${1:-cu126}" == "rocm" ]]; then
+      echo "ROCm images are x86_64 only." >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "Unknown PLATFORM: $PLATFORM (expected: linux/amd64 | linux/arm64)" >&2
+    exit 1
+    ;;
+esac
+[[ "$TARGET" != "runtime" ]] && TAG_SUFFIX="${TAG_SUFFIX}-${TARGET}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REVISION="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)"
@@ -79,7 +104,11 @@ case "$BACKEND" in
     ;;
 esac
 
+PLATFORM_ARGS=()
+[[ -n "$PLATFORM" ]] && PLATFORM_ARGS=(--platform "$PLATFORM")
+
 docker build \
+  "${PLATFORM_ARGS[@]}" \
   --target "$TARGET" \
   "${BUILD_ARGS[@]}" \
   --build-arg ML_CORE_REVISION="$REVISION" \
