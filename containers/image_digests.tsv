@@ -2,3 +2,5 @@ pushed_at_utc	image	digest	ml_core_revision
 2026-12-04T00:38:31Z	ghcr.io/brunojuca/ml-base:cu126-0.1.0-g47ec0d16bf39	ghcr.io/brunojuca/ml-base@sha256:c29090c867308d9e684d5516ffa0eec8fee059909cc7d725b0d4e24a773d608a	47ec0d16bf39
 2026-12-04T01:01:48Z	ghcr.io/brunojuca/ml-base:cu130-0.1.0-gbbd61801c1be	ghcr.io/brunojuca/ml-base@sha256:28196b524044bb3bd59350cfeb3f4d64a8b974c873fd299af44d884ec1e19c50	bbd61801c1be
 2026-12-04T02:45:45Z	ghcr.io/brunojuca/ml-base:cu126-0.1.0-gd70395076ba9	ghcr.io/brunojuca/ml-base@sha256:ad0a7730fc0f9aad9f04ea520759a55606b801d51ebfa7e412af4a93b30a7585	d70395076ba9
+2026-12-20T12:04:17Z	ghcr.io/brunojuca/ml-base:cu126-0.1.0-g7e0c50a4740c	ghcr.io/brunojuca/ml-base@sha256:7e61d9c802c99b3992da4a247ec6a4d08af3e73e30afc464a62f65dbaa272413	7e0c50a4740c
+2026-12-20T12:04:22Z	ghcr.io/brunojuca/ml-base:cu126-dev-0.1.0-g7e0c50a4740c	ghcr.io/brunojuca/ml-base@sha256:4ca66716edb979b3afd10ea16ff36d9cc126544137d842f627f8de530f29fd5f	7e0c50a4740c
