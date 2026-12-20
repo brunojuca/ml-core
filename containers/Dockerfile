@@ -32,7 +32,8 @@
 #
 # Downloads (about 3 GB of CUDA wheels) go through a BuildKit cache mount, so a build that fails
 # halfway reuses what it already downloaded when you run it again. The cache is never part of the
-# image, and a successful build empties it (`uv cache clean`) so it does not fill the build host's
+# image, and a successful build empties it (deleting what is inside the mount; `uv cache clean`
+# fails there because it cannot remove the mount point itself) so it does not fill the build host's
 # disk; pass --build-arg KEEP_UV_CACHE=1 (build_push.sh: KEEP_UV_CACHE=1) to keep it for faster
 # repeated builds, and `docker builder prune` to drop it later. uv waits up to 300 s per read and
 # retries 8 times (UV_HTTP_TIMEOUT, UV_HTTP_RETRIES).
@@ -106,7 +107,7 @@ sys.exit(0 if got == exp else f'torch {torch.__version__} is built for CUDA {got
     && for cli in ml-train ml-eval ml-sync ml-pull; do \
          if [ -x "$PY_BIN_DIR/$cli" ]; then ln -sf "$PY_BIN_DIR/$cli" "/opt/ml/bin/$cli"; fi; \
        done \
-    && if [ "${KEEP_UV_CACHE}" != "1" ]; then uv cache clean; fi \
+    && if [ "${KEEP_UV_CACHE}" != "1" ]; then find /root/.cache/uv -mindepth 1 -delete; fi \
     && chmod -R a+rX /opt/uv /opt/python /opt/ml
 
 # ------------------------------------------------------------------------------
@@ -176,7 +177,7 @@ sys.exit(0 if hip.startswith('${ROCM_VERSION}') else f'torch {torch.__version__}
     && for cli in ml-train ml-eval ml-sync ml-pull; do \
          if [ -x "$PY_BIN_DIR/$cli" ]; then ln -sf "$PY_BIN_DIR/$cli" "/opt/ml/bin/$cli"; fi; \
        done \
-    && if [ "${KEEP_UV_CACHE}" != "1" ]; then uv cache clean; fi \
+    && if [ "${KEEP_UV_CACHE}" != "1" ]; then find /root/.cache/uv -mindepth 1 -delete; fi \
     && chmod -R a+rX /opt/uv /opt/python /opt/ml
 
 # ------------------------------------------------------------------------------
@@ -208,5 +209,5 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     && for cli in jupyter pytest ruff; do \
          if [ -x "$PY_BIN_DIR/$cli" ]; then ln -sf "$PY_BIN_DIR/$cli" "/opt/ml/bin/$cli"; fi; \
        done \
-    && if [ "${KEEP_UV_CACHE}" != "1" ]; then uv cache clean; fi \
+    && if [ "${KEEP_UV_CACHE}" != "1" ]; then find /root/.cache/uv -mindepth 1 -delete; fi \
     && chmod -R a+rX /opt/ml
