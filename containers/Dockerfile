@@ -137,7 +137,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MIOPEN_CUSTOM_CACHE_DIR=/tmp/miopen-cache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl git openssh-client libglib2.0-0 libnuma1 libdrm2 libelf1 \
+        ca-certificates curl git openssh-client libglib2.0-0 libnuma1 libdrm2 libelf1 libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /opt/uv /opt/python /opt/ml/bin \
     && curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
